@@ -1,0 +1,12 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "TakeOne's client-side Supabase publishable key in its Xcode build settings"
+condition = "AND"
+paths = ['''^TakeOne\.xcodeproj/project\.pbxproj$''']
+regexTarget = "secret"
+regexes = ['''^sb_publishable_k2lmmwbNQ4Rixscgw-JaGQ_Iipll8R9$''']

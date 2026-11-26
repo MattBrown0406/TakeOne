@@ -51,9 +51,9 @@ API credentials are stored in the device-only Keychain. The selected provider re
 
 ## Supabase project storage
 
-Enable email/password authentication in your Supabase project. From this repository, run `supabase link --project-ref rslnwzfzokayojnzilkj` and `supabase db push` to install the migration. For local development, `supabase start` applies it to the local stack. The migration creates the private `takeone-media` bucket and the `takeone_versions` table. Set the hosted Storage file-size limit to accommodate your longest recordings within your plan allowance.
+TakeOne uses Supabase email/password authentication. The project storage migration creates the private `takeone-media` bucket and the `takeone_versions` table. For local development, `supabase start` applies it to the local stack. Set the hosted Storage file-size limit to accommodate your longest recordings within your plan allowance.
 
-On your iPhone, open **Cuts → Cloud projects** (the cloud icon). The TakeOne project URL is prefilled. You can also prefill its publishable key for distribution with the Xcode build setting `SUPABASE_PUBLISHABLE_KEY`. Otherwise enter the publishable key, then sign in or create an account. If email confirmation is enabled, confirm the email and sign in. A second iPhone can access the same versions using the same project and account.
+On your iPhone, open **Cuts → Cloud projects** (the cloud icon) and sign in or create an account. The TakeOne project URL and publishable key are prefilled for new installations. If email confirmation is enabled, confirm the email and sign in. A second iPhone can access the same versions using the same project and account.
 
 - **Current projects.** In Cuts, open a project's menu and choose **Save draft to cloud**. Each save creates a version containing the edit decisions, source clips, and soundtrack. Editing continues to autosave locally between cloud saves.
 - **Finished projects.** In Export, render the selected formats, then choose **Save finished project to cloud**. This saves the editable project and the selected MP4s together.

@@ -29,6 +29,13 @@ for id in objects.keys {
 let scheme = try Data(contentsOf: URL(fileURLWithPath: "TakeOne.xcodeproj/xcshareddata/xcschemes/TakeOne.xcscheme"))
 precondition(XMLParser(data: scheme).parse() && String(decoding: scheme, as: UTF8.self).contains(targetID))
 let info = try plist("TakeOne/Info.plist")
+precondition(info["TakeOneSupabasePublishableKey"] as? String == "$(SUPABASE_PUBLISHABLE_KEY)", "Missing cloud key substitution")
+let configurations = objects[target["buildConfigurationList"] as! String]!["buildConfigurations"] as! [String]
+for id in configurations {
+    let settings = objects[id]!["buildSettings"] as! Fields
+    let key = settings["SUPABASE_PUBLISHABLE_KEY"] as? String ?? ""
+    precondition(key.hasPrefix("sb_publishable_") && key.count > 20, "Missing default publishable key")
+}
 for key in ["NSCameraUsageDescription", "NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription", "NSPhotoLibraryAddUsageDescription"] {
     precondition(!(info[key] as? String ?? "").isEmpty, "Missing usage description")
 }
