@@ -121,8 +121,7 @@ final class CloudLibrary: ObservableObject {
             guard try await mediaDigest(url) == hash else { throw StudioError("The downloaded media did not pass its integrity check.") }
             names[name] = url.lastPathComponent
         }
-        for i in cut.clips.indices { cut.clips[i].file = names[cut.clips[i].file]! }
-        cut.music = cut.music.flatMap { names[$0] }
+        try cut.restoreMediaNames(names)
         cut.id = UUID()
         guard library.save(cut) else { throw StudioError(library.error ?? "The restored project could not be saved.") }
         newFiles.removeAll()

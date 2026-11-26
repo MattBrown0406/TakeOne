@@ -2,12 +2,63 @@ import Foundation
 
 enum CreativeChecks {
     static func run() throws {
+        try production()
         try stagedFileOwnership()
         try providers()
         try subtitlesAndRetakes()
         try legacyAndFormats()
         voiceMatching()
         randomizedTimeline()
+    }
+    private static func production() throws {
+        let lines = TakeLines.sentences("First take!\nAgain now.\nAgain now.")
+        let tokens = ["first", "take", "again", "now", "again", "now"].enumerated().map {
+            Subtitle(start: Double($0.offset), end: Double($0.offset) + 0.5, text: $0.element)
+        }
+        precondition(TakeLines.match(lines, words: tokens) == [0..<1.5, 2..<3.5, 4..<5.5])
+        precondition(TakeLines.match(["No match here", "Again now"], words: tokens) == [nil, 2..<3.5])
+        precondition(SoundAdvice.result(room: -58, speech: -15, peak: -0.2).contains("clipping"))
+        precondition(SoundAdvice.result(room: -58, speech: -42, peak: -35).contains("quiet"))
+        precondition(SoundAdvice.result(room: -29, speech: -21, peak: -10).contains("noise"))
+        precondition(SoundAdvice.result(room: -58, speech: -19, peak: -7).contains("suitable"))
+        let photo = try RollRequest.mediaResult(Data(#"{"images":[{"url":"https://media.example/trees.jpg"}]}"#.utf8), kind: .image)
+        let movie = try RollRequest.mediaResult(Data(#"{"video":{"url":"https://media.example/trees.mp4"}}"#.utf8), kind: .video)
+        let bytes = try RollRequest.openAIResult(Data(#"{"data":[{"b64_json":"AQID"}]}"#.utf8))
+        precondition(photo.lastPathComponent == "trees.jpg" && movie.lastPathComponent == "trees.mp4" && bytes == Data([1,2,3]))
+        precondition((try? RollRequest.mediaResult(Data(#"{"images":[]}"#.utf8), kind: .image)) == nil)
+        let openAI = try RollRequest.openAIImage(prompt: "Sunlit trees", shape: .vertical, key: "fixture")
+        let imageBody = try JSONDecoder().decode([String: String].self, from: openAI.httpBody!)
+        precondition(openAI.url?.host == "api.openai.com" && imageBody["size"] == "1024x1536" && imageBody["model"] == "gpt-image-1.5")
+        for kind in [RollKind.image, .video] {
+            for shape in FrameShape.allCases {
+                let req = try RollRequest.submit(kind: kind, prompt: "Sunlit trees", shape: shape, key: "fixture")
+                let json = try JSONDecoder().decode([String: String].self, from: req.httpBody!)
+                precondition(req.url?.host == "queue.fal.run" && req.httpMethod == "POST")
+                precondition(req.value(forHTTPHeaderField: "Authorization") == "Key fixture")
+                precondition(json["prompt"] == "Sunlit trees")
+                if kind == .video { precondition(json["duration"] == "5" && json["aspect_ratio"] == shape.rawValue && req.url?.path == "/wan/v2.6/text-to-video") }
+                else { precondition(json["image_size"] != nil && req.url?.path == "/fal-ai/flux/schnell") }
+            }
+        }
+        precondition((try? RollRequest.queueRequest(URL(string: "https://elsewhere.example")!, method: "GET", key: "fixture", body: nil)) == nil)
+        var clip = Segment(file: "voice.mov", sourceDuration: 8, end: 8)
+        clip.cutaways = [Cutaway(file: "trees.jpg", kind: .image, start: 1, end: 3), Cutaway(file: "air.mov", kind: .video, start: 4, end: 7)]
+        clip.moments = [2.1]
+        var kit = BrandKit(); kit.endCard = "Thank you"; kit.placements["9:16"] = BrandPlacement(corner: .bottomLeft, baseline: 0.35)
+        var cut = Cut(name: "Select", clips: [clip], shape: .vertical, definition: .hd, takeSource: Segment(file: "original.mov", sourceDuration: 8, end: 8), brand: kit)
+        precondition(cut.duration == 10 && kit.placement(.vertical).corner == .bottomLeft && kit.placement(.horizontal).corner == .topRight)
+        precondition(cut.split(clip.id, at: 5.5) != nil && cut.duration == 10)
+        precondition(cut.mediaFiles == ["voice.mov", "original.mov", "trees.jpg", "air.mov"])
+        let names = Dictionary(uniqueKeysWithValues: cut.mediaFiles.map { ($0, "restored-" + $0) })
+        try cut.restoreMediaNames(names)
+        precondition(cut.mediaFiles == Set(names.values) && cut.clips[1].cutaways?.last?.start == 4)
+        cut.clips[0].brandOverrides = BrandSubtitleOverrides(font: .mono, rgb: 0x888888, heights: ["9:16":0.48])
+        precondition(cut.clips[0].subtitleAppearance(brand: kit, shape: .vertical).baseline == 0.48)
+        precondition(cut.clips[0].subtitleAppearance(brand: kit, shape: .horizontal).baseline == 0.23)
+        cut.applyBrand(kit)
+        precondition(cut.clips[0].brandOverrides == nil && cut.clips[0].subtitleAppearance(brand: kit, shape: .vertical).baseline == 0.35)
+        let saved = try JSONDecoder().decode(Cut.self, from: JSONEncoder().encode(cut))
+        precondition(saved == cut)
     }
     private static func stagedFileOwnership() throws {
         let manager = FileManager.default

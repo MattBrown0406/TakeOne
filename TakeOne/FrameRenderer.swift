@@ -2,6 +2,7 @@ import AVFoundation
 import CoreImage
 import Vision
 import UIKit
+import ImageIO
 
 /// The camera monitor and the timeline use the same color and portrait treatment.
 final class FrameRenderer {
@@ -48,6 +49,13 @@ final class FrameRenderer {
     }
 }
 
+struct RollFrame {
+    let start: Double
+    let end: Double
+    let still: URL?
+    let transform: CGAffineTransform
+}
+
 struct FrameLayer {
     let track: CMPersistentTrackID
     let transform: CGAffineTransform
@@ -58,6 +66,10 @@ struct FrameLayer {
     let timelineStart: Double
     let shape: FrameShape
     let subtitleTrack: SubtitleTrack
+    var rolls: [RollFrame] = []
+    var logo: CIImage?
+    var card: CIImage?
+
 
     func sourceTime(_ timeline: Double) -> Double { clip.start + (timeline - timelineStart) * clip.rate }
 
@@ -67,6 +79,18 @@ struct FrameLayer {
         let dx = (image.extent.width - bounds.width) * CGFloat(framing.horizontal) / 2
         let dy = (image.extent.height - bounds.height) * CGFloat(framing.vertical) / 2
         return image.transformed(by: CGAffineTransform(translationX: bounds.midX - image.extent.midX - dx, y: bounds.midY - image.extent.midY + dy)).cropped(to: bounds)
+    }
+
+    static func logo(_ brand: BrandKit?, shape: FrameShape, size: CGSize) -> CIImage? {
+        guard let data = brand?.logo, let image = CIImage(data: data), !image.extent.isEmpty else { return nil }
+        let scale = min(size.width * 0.20 / image.extent.width, size.height * 0.12 / image.extent.height)
+        let resized = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let corner = brand?.placement(shape).corner ?? .topRight
+        let left = corner == .topLeft || corner == .bottomLeft
+        let top = corner == .topLeft || corner == .topRight
+        let x = left ? size.width * 0.05 : size.width * 0.95 - resized.extent.width
+        let y = top ? size.height * 0.92 - resized.extent.height : size.height * 0.08
+        return resized.transformed(by: CGAffineTransform(translationX: x - resized.extent.minX, y: y - resized.extent.minY))
     }
 
     static func caption(_ text: String, size: CGSize, styling: SubtitleStyle? = nil) -> CIImage? {
@@ -107,7 +131,10 @@ final class SubtitleTrack {
     let style: SubtitleStyle
     private let lock = NSLock()
     private var cached: (UUID, CGSize, CIImage)?
-    init(_ clip: Segment) { cues = clip.visibleSubtitles; style = clip.subtitleStyle ?? SubtitleStyle() }
+    init(_ clip: Segment, brand: BrandKit? = nil, shape: FrameShape = .vertical) {
+        cues = clip.visibleSubtitles
+        style = clip.subtitleAppearance(brand: brand, shape: shape)
+    }
     func raster(at time: Double, size: CGSize) -> CIImage? {
         guard let cue = Subtitle.active(in: cues, at: time) else { return nil }
         lock.lock(); defer { lock.unlock() }
@@ -123,7 +150,7 @@ final class MontageInstruction: NSObject, AVVideoCompositionInstructionProtocol 
     let layers: [FrameLayer]
     let style: TransitionStyle
     let enablePostProcessing = false
-    var containsTweening: Bool { layers.count > 1 || layers.contains { !$0.subtitleTrack.cues.isEmpty || $0.clip.facePaths?[$0.shape.rawValue]?.isEmpty == false } }
+    var containsTweening: Bool { layers.count > 1 || layers.contains { !$0.rolls.isEmpty || !$0.subtitleTrack.cues.isEmpty || $0.clip.facePaths?[$0.shape.rawValue]?.isEmpty == false } }
     var requiredSourceTrackIDs: [NSValue]? { layers.map { NSNumber(value: $0.track) } }
     let passthroughTrackID = kCMPersistentTrackID_Invalid
     init(_ range: CMTimeRange, _ layers: [FrameLayer], _ style: TransitionStyle = .cut) {
@@ -134,6 +161,26 @@ final class MontageInstruction: NSObject, AVVideoCompositionInstructionProtocol 
 final class MontageCompositor: NSObject, AVVideoCompositing {
     private let renderQueue = DispatchQueue(label: "studio.takeone.composition")
     private let renderer = FrameRenderer()
+    // All cached rasters are created and consumed on renderQueue.
+    nonisolated(unsafe) private let stills: NSCache<NSString, CIImage> = {
+        let cache = NSCache<NSString, CIImage>()
+        cache.countLimit = 3
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+    private func still(_ url: URL, size: CGSize) -> CIImage? {
+        let limit = Int(max(size.width, size.height))
+        let key = (url.path + "-\(limit)") as NSString
+        if let cached = stills.object(forKey: key) { return cached }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: limit
+              ] as CFDictionary) else { return nil }
+        let image = CIImage(cgImage: cg)
+        stills.setObject(image, forKey: key, cost: cg.bytesPerRow * cg.height)
+        return image
+    }
     private let generationLock = NSLock()
     private var generation = 0
     var sourcePixelBufferAttributes: [String: any Sendable]? {
@@ -160,14 +207,20 @@ final class MontageCompositor: NSObject, AVVideoCompositing {
                 let bounds = CGRect(origin: .zero, size: size)
                 let frames = instruction.layers.compactMap { layer -> CIImage? in
                     guard let buffer = request.sourceFrame(byTrackID: layer.track) else { return nil }
-                    var image = CIImage(cvPixelBuffer: buffer)
-                    // Track matrices use a top-left origin. Convert into CI coordinates before cropping.
-                    let flip = CGAffineTransform(scaleX: 1, y: -1)
-                    image = image.transformed(by: flip.concatenating(layer.transform).concatenating(flip))
+                    if let card = layer.card { return card }
                     let time = layer.sourceTime(request.compositionTime.seconds)
-                    let framing = Framing.tracked(layer.framing, path: layer.clip.facePaths?[layer.shape.rawValue], time: time, image: image.extent.size, canvas: size)
-                    image = FrameLayer.crop(image, to: bounds, framing: framing)
-                    image = self.renderer.apply(layer.grade, to: image)
+                    let roll = layer.rolls.first { time >= $0.start && time < $0.end }
+                    let flip = CGAffineTransform(scaleX: 1, y: -1)
+                    let transform = roll?.transform ?? layer.transform
+                    let source: CIImage
+                    if let url = roll?.still {
+                        guard let image = self.still(url, size: size) else { return nil }
+                        source = image
+                    } else { source = CIImage(cvPixelBuffer: buffer).transformed(by: flip.concatenating(transform).concatenating(flip)) }
+                    let framing = roll == nil ? Framing.tracked(layer.framing, path: layer.clip.facePaths?[layer.shape.rawValue], time: time, image: source.extent.size, canvas: size) : Framing()
+                    var image = FrameLayer.crop(source, to: bounds, framing: framing)
+                    if roll == nil { image = self.renderer.apply(layer.grade, to: image) }
+                    image = layer.logo?.composited(over: image) ?? image
                     image = layer.title?.composited(over: image) ?? image
                     return layer.subtitleTrack.raster(at: time, size: size)?.composited(over: image) ?? image
                 }

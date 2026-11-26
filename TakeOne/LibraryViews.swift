@@ -5,6 +5,7 @@ import PhotosUI
 struct ScriptsView: View {
     @EnvironmentObject var library: Library
     let record: () -> Void
+    @State private var comparing: Script?
     @State private var rehearsal: Script?
     @State private var editing: Script?
     @State private var deleting: Script?
@@ -22,6 +23,7 @@ struct ScriptsView: View {
                                 Spacer()
                                 if library.catalog.selected == script.id { Label("On prompter", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(Color.lime) }
                                 Menu {
+                                    Button("Compare takes") { comparing = script }
                                     Button("Edit script") { editing = script }
                                     Button("Duplicate") {
                                         var copy = script; copy.id = UUID(); copy.title = script.displayTitle + " copy"; editing = copy
@@ -47,6 +49,7 @@ struct ScriptsView: View {
                 }.padding(.horizontal, 16)
             }
         }.sheet(item: $editing) { ScriptForm(initial: $0, onSave: { _ in }) }
+            .sheet(item: $comparing) { TakeComparison(script: $0) }
             .fullScreenCover(item: $rehearsal) { RehearsalView(script: $0) }
             .alert("Delete this script?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
                 Button("Delete", role: .destructive) { if let deleting { library.deleteScript(deleting.id) } }
@@ -164,6 +167,9 @@ struct CutsView: View {
                                 Menu {
                                     Button("Open editor") { open(cut) }
                                     Button("Save draft to cloud") { cloudCut = cut }
+                                    if let script = library.script, cut.recordedScript?.id != script.id {
+                                        Button("Link to script: " + script.displayTitle) { var next = cut; next.recordedScript = script; library.save(next) }
+                                    }
                                     Button("Duplicate edit") { var copy = cut; copy.id = UUID(); copy.name += " copy"; _ = library.save(copy) }
                                     Button("Delete", role: .destructive) { deleting = cut }
                                 } label: { Image(systemName: "ellipsis").frame(width: 38, height: 44) }.accessibilityLabel("Cut actions")

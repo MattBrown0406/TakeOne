@@ -13,7 +13,7 @@ enum ContentAnalysis {
     }
 
     /// Export short audio windows. Recognition timestamps then have a known origin even on edited or offset movie tracks.
-    static func transcribe(_ clip: Segment) async throws -> [Subtitle] {
+    static func transcribe(_ clip: Segment, wordTiming: Bool = false) async throws -> [Subtitle] {
         try await speechPermission()
         guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
             throw StudioError("On-device speech recognition is unavailable for the current language. You can add subtitles manually.")
@@ -48,6 +48,7 @@ enum ContentAnalysis {
                 let start = max(at, min(stop, at + word.timestamp))
                 let finish = min(stop, start + max(0.07, word.duration))
                 guard finish > start else { continue }
+                if wordTiming { cues.append(Subtitle(start: start, end: finish, text: word.substring)); continue }
                 if let current = phrase, start - current.end > 0.55 || finish - current.start > 3.6 || current.text.count + word.substring.count > 48 {
                     cues.append(current); phrase = nil
                 }

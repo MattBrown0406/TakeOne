@@ -35,6 +35,7 @@ final class Library: ObservableObject {
         var scripts: [Script]
         var selected: UUID?
         var cuts: [Cut]
+        var brands: [BrandKit]?
     }
     @Published private(set) var catalog: Catalog
     @Published var error: String?
@@ -64,6 +65,14 @@ final class Library: ObservableObject {
         update(&catalog)
         do { try persist(); return true }
         catch { catalog = previous; self.error = error.localizedDescription; return false }
+    }
+    func saveBrand(_ brand: BrandKit) -> Bool {
+        change { catalog in
+            var kits = catalog.brands ?? []
+            kits.removeAll { $0.id == brand.id }
+            kits.insert(brand, at: 0)
+            catalog.brands = kits
+        }
     }
     func select(_ id: UUID?) { change { $0.selected = id } }
     @discardableResult func saveScript(_ script: Script, select: Bool = true) -> Bool {

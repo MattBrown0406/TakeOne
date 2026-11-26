@@ -1,4 +1,6 @@
 import AVFoundation
+import CoreImage
+import ImageIO
 
 func mediaTime(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: Cut.timescale) }
 
@@ -35,6 +37,8 @@ struct Timeline {
         var params: [AVAudioMixInputParameters] = audio
         var instructions: [MontageInstruction] = []
         var cursor = CMTime.zero
+        let logo = FrameLayer.logo(cut.brand, shape: cut.shape, size: video.renderSize)
+        var verifiedStills = Set<String>()
         var previous: FrameLayer?
         for (i, clip) in cut.clips.enumerated() {
             try Task.checkCancellation()
@@ -70,7 +74,37 @@ struct Timeline {
                     }
                 }
             }
-            let layer = FrameLayer(track: pictures[lane].trackID, transform: transform, grade: clip.grade, framing: clip.framing(for: cut.shape), title: FrameLayer.caption(clip.caption, size: video.renderSize), clip: clip, timelineStart: cursor.seconds, shape: cut.shape, subtitleTrack: SubtitleTrack(clip))
+            var layer = FrameLayer(track: pictures[lane].trackID, transform: transform, grade: clip.grade, framing: clip.framing(for: cut.shape), title: FrameLayer.caption(clip.caption, size: video.renderSize), clip: clip, timelineStart: cursor.seconds, shape: cut.shape, subtitleTrack: SubtitleTrack(clip, brand: cut.brand, shape: cut.shape))
+            layer.logo = logo
+            for roll in clip.cutaways ?? [] {
+                let start = max(clip.start, roll.start), stop = min(clip.end, roll.end)
+                guard stop > start else { continue }
+                switch roll.kind {
+                case .image:
+                    let file = Vault.url(roll.file)
+                    if verifiedStills.insert(roll.file).inserted {
+                        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil), CGImageSourceGetCount(source) > 0
+                        else { throw StudioError("A B-roll image is unavailable.") }
+                    }
+                    layer.rolls.append(RollFrame(start: start, end: stop, still: file, transform: .identity))
+                case .video:
+                    let asset = AVURLAsset(url: Vault.url(roll.file))
+                    guard let source = try await asset.loadTracks(withMediaType: .video).first else { throw StudioError("A B-roll video is unavailable.") }
+                    let available = try await source.load(.timeRange)
+                    let factor = min(1, available.duration.seconds / (roll.end - roll.start))
+                    let sourceAt = CMTimeAdd(available.start, mediaTime((start - roll.start) * factor))
+                    let sourceEnd = CMTimeMinimum(available.end, CMTimeAdd(available.start, mediaTime((stop - roll.start) * factor)))
+                    let sourceSlice = CMTimeRange(start: sourceAt, end: sourceEnd)
+                    let at = CMTimeAdd(cursor, mediaTime((start - clip.start) / clip.rate))
+                    let until = CMTimeAdd(cursor, mediaTime((stop - clip.start) / clip.rate))
+                    let slice = CMTimeRange(start: at, end: until)
+                    guard slice.duration > .zero, sourceSlice.duration > .zero else { continue }
+                    pictures[lane].removeTimeRange(slice)
+                    try pictures[lane].insertTimeRange(sourceSlice, of: source, at: at)
+                    pictures[lane].scaleTimeRange(CMTimeRange(start: at, duration: sourceSlice.duration), toDuration: slice.duration)
+                    layer.rolls.append(RollFrame(start: start, end: stop, still: nil, transform: try await source.load(.preferredTransform)))
+                }
+            }
             if enter > .zero, let previous {
                 instructions.append(MontageInstruction(CMTimeRange(start: cursor, duration: enter), [previous, layer], cut.clips[i - 1].join?.style ?? .cut))
             }
@@ -81,6 +115,23 @@ struct Timeline {
             }
             cursor = soloEnd
             previous = layer
+        }
+        if cut.endCardDuration > 0, let brand = cut.brand, var layer = previous, let clip = cut.clips.last {
+            // A real source frame keeps the custom compositor scheduled through the silent card.
+            let asset = AVURLAsset(url: Vault.url(clip.file))
+            guard let source = try await asset.loadTracks(withMediaType: .video).first else { throw StudioError("End card source is unavailable.") }
+            let range = try await source.load(.timeRange)
+            let frame = CMTimeMinimum(range.duration, video.frameDuration)
+            let lane = pictures[(cut.clips.count - 1) % 2]
+            try lane.insertTimeRange(CMTimeRange(start: range.start, duration: frame), of: source, at: cursor)
+            let duration = mediaTime(cut.endCardDuration)
+            lane.scaleTimeRange(CMTimeRange(start: cursor, duration: frame), toDuration: duration)
+            var card = CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: video.renderSize))
+            let style = SubtitleStyle(font: brand.font, rgb: brand.rgb, scale: 1.4, baseline: 0.46)
+            if let text = FrameLayer.caption(brand.endCard, size: video.renderSize, styling: style) { card = text.composited(over: card) }
+            layer.card = logo?.composited(over: card) ?? card
+            instructions.append(MontageInstruction(CMTimeRange(start: cursor, duration: duration), [layer]))
+            cursor = CMTimeAdd(cursor, duration)
         }
         if let music = cut.music {
             let asset = AVURLAsset(url: Vault.url(music))

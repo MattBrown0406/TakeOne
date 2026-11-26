@@ -119,3 +119,59 @@ struct ScriptMatcher {
         position = best.index; return tokens[position].offset
     }
 }
+
+enum RollRequest {
+    static func openAIResult(_ data: Data) throws -> Data {
+        struct Response: Decodable {
+            struct Item: Decodable { let b64_json: Data }
+            let data: [Item]
+        }
+        guard let bytes = try JSONDecoder().decode(Response.self, from: data).data.first?.b64_json,
+              !bytes.isEmpty else { throw StudioError("OpenAI returned no image.") }
+        return bytes
+    }
+    static func mediaResult(_ data: Data, kind: RollKind) throws -> URL {
+        struct File: Decodable { let url: URL }
+        struct Response: Decodable { let images: [File]?; let video: File? }
+        let result = try JSONDecoder().decode(Response.self, from: data)
+        guard let remote = (kind == .video ? result.video : result.images?.first)?.url,
+              remote.scheme == "https", remote.host != nil, remote.user == nil, remote.password == nil
+        else { throw StudioError("The generator returned no downloadable media.") }
+        return remote
+    }
+    static func openAIImage(prompt: String, shape: FrameShape, key: String) throws -> URLRequest {
+        var req = URLRequest(url: URL(string: "https://api.openai.com/v1/images/generations")!)
+        req.httpMethod = "POST"; req.timeoutInterval = 240
+        req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let size = shape == .square ? "1024x1024" : (shape == .vertical ? "1024x1536" : "1536x1024")
+        req.httpBody = try JSONEncoder().encode(["model": "gpt-image-1.5", "prompt": prompt, "size": size, "output_format": "jpeg"])
+        return req
+    }
+    static func submit(kind: RollKind, prompt: String, shape: FrameShape, key: String) throws -> URLRequest {
+        guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, prompt.count <= 1500 else {
+            throw StudioError("Enter a fal key and a shot description of up to 1,500 characters.")
+        }
+        let endpoint = kind == .image ? "fal-ai/flux/schnell" : "wan/v2.6/text-to-video"
+        let url = URL(string: "https://queue.fal.run/" + endpoint)!
+        var fields = ["prompt": prompt]
+        if kind == .video {
+            fields["aspect_ratio"] = shape.rawValue; fields["duration"] = "5"; fields["resolution"] = "1080p"
+        } else {
+            fields["image_size"] = shape == .vertical ? "portrait_16_9" : (shape == .horizontal ? "landscape_16_9" : "square_hd")
+            fields["output_format"] = "jpeg"
+        }
+        return try queueRequest(url, method: "POST", key: key, body: JSONEncoder().encode(fields))
+    }
+    static func queueRequest(_ url: URL, method: String, key: String, body: Data?) throws -> URLRequest {
+        guard url.scheme == "https", url.host == "queue.fal.run", url.port == nil, url.user == nil, url.password == nil else {
+            throw StudioError("Unexpected generation service address.")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method; request.httpBody = body
+        request.setValue("Key " + key, forHTTPHeaderField: "Authorization")
+        if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        return request
+    }
+}

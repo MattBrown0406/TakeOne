@@ -24,7 +24,9 @@ struct CloudManifest: Codable {
               renders.keys.allSatisfy({ FrameShape(rawValue: $0) != nil }),
               identifiers.allSatisfy({ $0.utf8.count == 64 && $0.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } }),
               cut.mediaFiles.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("/") && !$0.contains("\\") }),
-              (0...1).contains(cut.musicVolume), cut.clips.allSatisfy(Self.valid),
+              (cut.brand?.logo?.count ?? 0) <= 524288,
+              (cut.brand?.placements ?? [:]).values.allSatisfy({ (0...1).contains($0.baseline) }),
+              (0...1).contains(cut.musicVolume), cut.clips.allSatisfy(Self.valid), cut.takeSource.map(Self.valid) ?? true,
               cut.duration.isFinite, cut.duration > 0, cut.duration < Double(Int32.max) else {
             throw StudioError("This cloud version contains an invalid edit or media reference.")
         }
@@ -32,6 +34,11 @@ struct CloudManifest: Codable {
     private static func valid(_ clip: Segment) -> Bool {
         let framing = Array((clip.formats ?? [:]).values) + [clip.framing ?? Framing()]
         let style = clip.subtitleStyle ?? SubtitleStyle()
+        let overlays = (clip.cutaways ?? []).sorted { $0.start < $1.start }
+        guard overlays.allSatisfy({ $0.start >= 0 && $0.end > $0.start && $0.end <= clip.sourceDuration }),
+              (clip.brandOverrides?.heights ?? [:]).values.allSatisfy({ (0...1).contains($0) }),
+              zip(overlays, overlays.dropFirst()).allSatisfy({ $0.end <= $1.start }),
+              (clip.moments ?? []).allSatisfy({ $0 >= 0 && $0 < Double(Int32.max) }) else { return false }
         return (0.5...2).contains(clip.rate) && clip.start >= 0 && clip.end > clip.start
             && clip.end <= clip.sourceDuration && clip.sourceDuration < Double(Int32.max)
             && (0...1).contains(clip.volume) && (0...1).contains(clip.grade.blur) && (-2...2).contains(clip.grade.exposure)

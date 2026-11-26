@@ -14,13 +14,23 @@ let projectObject = objects[project["rootObject"] as! String]!
 let targetID = (projectObject["targets"] as! [String])[0]
 let target = objects[targetID]!
 precondition(target["productType"] as? String == "com.apple.product-type.application")
-func members(_ isa: String) -> [String] {
+func members(_ isa: String, of target: Fields = target) -> [String] {
     let phase = (target["buildPhases"] as! [String]).map { objects[$0]! }.first { $0["isa"] as? String == isa }!
     return (phase["files"] as! [String]).map { objects[objects[$0]!["fileRef"] as! String]!["path"] as! String }
 }
 let sources = try FileManager.default.contentsOfDirectory(atPath: "TakeOne").filter { $0.hasSuffix(".swift") }
 precondition(members("PBXSourcesBuildPhase").sorted() == sources.sorted(), "Swift target membership mismatch")
 precondition(members("PBXResourcesBuildPhase").sorted() == ["Assets.xcassets", "PrivacyInfo.xcprivacy"])
+let watchID = (projectObject["targets"] as! [String]).first { objects[$0]?["name"] as? String == "TakeOneWatch" }!
+let watch = objects[watchID]!
+precondition(members("PBXSourcesBuildPhase", of: watch).sorted() == ["TakeOneWatchApp.swift", "WatchRemote.swift"])
+precondition(members("PBXResourcesBuildPhase", of: watch) == ["Assets.xcassets"])
+precondition(members("PBXCopyFilesBuildPhase") == ["TakeOneWatch.app"])
+precondition((target["dependencies"] as! [String]).contains { objects[$0]?["target"] as? String == watchID })
+for id in objects[watch["buildConfigurationList"] as! String]!["buildConfigurations"] as! [String] {
+    let settings = objects[id]!["buildSettings"] as! Fields
+    precondition(settings["SDKROOT"] as? String == "watchos" && settings["INFOPLIST_KEY_WKCompanionAppBundleIdentifier"] as? String == "$(TAKEONE_BUNDLE_ID)")
+}
 for id in objects.keys {
     for key in ["children", "buildConfigurations", "buildPhases", "targets", "files"] {
         for ref in objects[id]![key] as? [String] ?? [] { precondition(objects[ref] != nil, "Dangling project reference") }

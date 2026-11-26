@@ -10,14 +10,33 @@ enum RenderChecks {
         defer { for file in [first, second] { try? FileManager.default.removeItem(at: file) } }
         try await makeMovie(first, red: true)
         try await makeMovie(second, red: false)
+        try await addTone(to: first)
+        let still = try Vault.newURL(ext: "png")
+        defer { try? FileManager.default.removeItem(at: still) }
+        try swatch(.yellow).write(to: still)
         var a = try await inspectMovie(first).0
         let b = try await inspectMovie(second).0
         a.subtitles = [Subtitle(start: 0.2, end: 0.55, text: "Colored subtitle")]
         a.subtitleStyle = SubtitleStyle(font: .editorial, rgb: 0x00ff00, scale: 1.5, baseline: 0.25)
         for style in TransitionStyle.allCases {
             a.join = Join(style: style, seconds: 0.4)
-            let cut = Cut(name: "Rendering test", clips: [a, b], shape: .vertical, definition: .hd)
+            var cut = Cut(name: "Rendering test", clips: [a, b], shape: .vertical, definition: .hd)
+            if style == .cut {
+                cut.clips[0].cutaways = [
+                    Cutaway(file: still.lastPathComponent, kind: .image, start: 0.03, end: 0.17),
+                    Cutaway(file: b.file, kind: .video, start: 0.65, end: 0.85)
+                ]
+                var brand = BrandKit()
+                brand.endCard = "Finish"; brand.rgb = 0x00ff00; brand.logo = try swatch(.magenta)
+                cut.brand = brand
+            }
             let timeline = try await Timeline.build(cut)
+            let composed: AVAsset = timeline.asset
+            var audioSegments = [AVAssetTrackSegment]()
+            for audio in try await composed.loadTracks(withMediaType: .audio) { audioSegments += try await audio.load(.segments) }
+            let narration = audioSegments
+                .first { !$0.isEmpty && CMTimeRangeContainsTime($0.timeMapping.target, time: mediaTime(0.7)) }
+            precondition((narration as? AVCompositionTrackSegment)?.sourceURL?.lastPathComponent == first.lastPathComponent, "B-roll removed narration")
             let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
             defer { try? FileManager.default.removeItem(at: output) }
             guard let export = AVAssetExportSession(asset: timeline.asset, presetName: AVAssetExportPresetHighestQuality) else { throw StudioError("Missing export preset") }
@@ -37,6 +56,13 @@ enum RenderChecks {
             let visible = try await pixels(generator, time: 0.3)
             let hidden = try await pixels(generator, time: 0.6)
             precondition(visible.greenPixels > 20 && hidden.greenPixels == 0, "Subtitle timing/color regression")
+            if style == .cut {
+                let still = try await pixels(generator, time: 0.1), movie = try await pixels(generator, time: 0.7)
+                precondition(still.left.0 > 180 && still.left.1 > 180 && still.left.2 < 65)
+                precondition(movie.left.0 < 65 && movie.left.2 > 180 && movie.logoOnRight > 20)
+                let card = try await pixels(generator, time: cut.duration - 1)
+                precondition(card.left.0 < 65 && card.left.2 < 65 && card.greenPixels > 20 && card.logoOnRight > 20)
+            }
             let middle = try await pixels(generator, time: 1.0)
             switch style {
             case .cut: precondition(middle.left.0 > 180 && middle.left.2 < 65)
@@ -46,6 +72,38 @@ enum RenderChecks {
             }
             print("Passed real MP4 export, subtitle pixels and " + style.rawValue)
         }
+    }
+
+    private static func swatch(_ color: UIColor) throws -> Data {
+        let rect = CGRect(x: 0, y: 0, width: 60, height: 40)
+        return UIGraphicsImageRenderer(bounds: rect).pngData { context in color.setFill(); context.fill(rect) }
+    }
+    private static func addTone(to movie: URL) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sound = directory.appendingPathComponent("tone.caf")
+        let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
+        do {
+            let file = try AVAudioFile(forWriting: sound, settings: format.settings)
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 52_920)!
+            buffer.frameLength = buffer.frameCapacity
+            for i in 0..<Int(buffer.frameLength) { buffer.floatChannelData![0][i] = 0.15 * Float(sin(Double(i) * 0.06)) }
+            try file.write(from: buffer)
+        }
+        let combined = AVMutableComposition()
+        for (type, url) in [(AVMediaType.audio, sound), (.video, movie)] {
+            let src = try await AVURLAsset(url: url).loadTracks(withMediaType: type).first!
+            let range = try await src.load(.timeRange)
+            let dest = combined.addMutableTrack(withMediaType: type, preferredTrackID: kCMPersistentTrackID_Invalid)!
+            try dest.insertTimeRange(range, of: src, at: .zero)
+        }
+        let result = directory.appendingPathComponent("combined.mov")
+        let exporter = AVAssetExportSession(asset: combined, presetName: AVAssetExportPresetPassthrough)!
+        exporter.outputFileType = .mov; exporter.outputURL = result
+        await exporter.export()
+        guard exporter.status == .completed else { throw exporter.error ?? StudioError("Could not mux narration fixture") }
+        _ = try FileManager.default.replaceItemAt(movie, withItemAt: result)
     }
 
     private static func makeMovie(_ url: URL, red: Bool) async throws {
@@ -80,7 +138,7 @@ enum RenderChecks {
     }
 
     private typealias Pixel = (UInt8, UInt8, UInt8)
-    private static func pixels(_ generator: AVAssetImageGenerator, time: Double) async throws -> (left: Pixel, right: Pixel, greenPixels: Int) {
+    private static func pixels(_ generator: AVAssetImageGenerator, time: Double) async throws -> (left: Pixel, right: Pixel, greenPixels: Int, logoOnRight: Int) {
         let image = try await generator.image(at: mediaTime(time)).image
         let w = image.width, h = image.height
         var bytes = [UInt8](repeating: 0, count: w * h * 4)
@@ -90,7 +148,9 @@ enum RenderChecks {
             func color(_ x: Int) -> Pixel { let i = (h / 2 * w + x) * 4; return (raw[i], raw[i+1], raw[i+2]) }
             var green = 0
             for i in stride(from: 0, to: raw.count, by: 4) where raw[i+1] > 140 && raw[i] < 110 && raw[i+2] < 110 { green += 1 }
-            return (color(w / 4), color(3 * w / 4), green)
+            var logo = 0
+            for i in stride(from: 0, to: raw.count, by: 4) where (i / 4) % w > w / 2 && raw[i] > 160 && raw[i+1] < 100 && raw[i+2] > 160 { logo += 1 }
+            return (color(w / 4), color(3 * w / 4), green, logo)
         }
     }
 }

@@ -48,8 +48,31 @@ final class StagedMedia: @unchecked Sendable {
 
 extension Cut {
     var mediaFiles: Set<String> {
-        var files = Set(clips.map(\.file))
+        let segments = clips + (takeSource.map { [$0] } ?? [])
+        var files = Set(segments.map(\.file))
+        for clip in segments { files.formUnion((clip.cutaways ?? []).map(\.file)) }
         if let music { files.insert(music) }
         return files
+    }
+}
+
+extension Cut {
+    mutating func restoreMediaNames(_ names: [String: String]) throws {
+        func restored(_ file: String) throws -> String {
+            guard let result = names[file] else { throw StudioError("A project media file is missing.") }
+            return result
+        }
+        func restoredSegment(_ original: Segment) throws -> Segment {
+            var result = original
+            result.file = try restored(original.file)
+            if var overlays = result.cutaways {
+                for j in overlays.indices { overlays[j].file = try restored(overlays[j].file) }
+                result.cutaways = overlays
+            }
+            return result
+        }
+        clips = try clips.map(restoredSegment)
+        takeSource = try takeSource.map(restoredSegment)
+        music = try music.map(restored)
     }
 }

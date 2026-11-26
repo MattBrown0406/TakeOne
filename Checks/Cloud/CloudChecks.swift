@@ -29,9 +29,12 @@ struct CloudChecks {
         let digest = "32da83eb8a23002e1c72e1d1d39114103e2c9e9d51d92a02f9bc79dccf49e53b"
         try await owner.upload(file, digest: digest)
         try await owner.upload(file, digest: digest)
-        let segment = Segment(file: file.lastPathComponent, sourceDuration: 4, end: 4)
-        let cut = Cut(name: "Round trip", clips: [segment], shape: .horizontal, definition: .uhd)
-        let sources = [segment.file:digest]
+        var segment = Segment(file: file.lastPathComponent, sourceDuration: 4, end: 4)
+        segment.cutaways = [Cutaway(file: "overlay.mov", kind: .video, start: 1, end: 3)]
+        var kit = BrandKit(); kit.endCard = "Final frame"
+        var cut = Cut(name: "Round trip", clips: [segment], shape: .horizontal, definition: .uhd)
+        cut.brand = kit
+        let sources = [segment.file:digest, "overlay.mov":digest]
         let draftID = UUID()
         let draft = CloudManifest(cut: cut, sources: sources, renders: [:])
         try await owner.publish(draft, id: draftID)

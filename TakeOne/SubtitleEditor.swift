@@ -12,6 +12,8 @@ struct SubtitleEditor: View {
     @State private var clip: Segment
     @State private var time: Double
     @State private var cue: Subtitle?
+    @State private var rollCue: Subtitle?
+    @State private var rollMedia: [StagedMedia] = []
     @State private var retake: Subtitle?
     @State private var review: Cut?
     @State private var finishedRetake: (Subtitle, URL)?
@@ -28,14 +30,25 @@ struct SubtitleEditor: View {
         _clip = State(initialValue: clip)
         _time = State(initialValue: max(clip.start, min(clip.end - 0.01, clip.start + (playhead - cut.offset(of: clip.id)) * clip.rate)))
     }
+    private var appearance: SubtitleStyle { clip.subtitleAppearance(brand: original.brand, shape: original.shape) }
+    private var styledClip: Segment {
+        var result = clip; result.subtitleStyle = appearance; return result
+    }
     private func style<T>(_ path: WritableKeyPath<SubtitleStyle, T>) -> Binding<T> {
-        Binding(get: { (clip.subtitleStyle ?? SubtitleStyle())[keyPath: path] }, set: { value in
+        Binding(get: { appearance[keyPath: path] }, set: { value in
             var s = clip.subtitleStyle ?? SubtitleStyle(); s[keyPath: path] = value; clip.subtitleStyle = s
+            if original.brand != nil {
+                var custom = clip.brandOverrides ?? BrandSubtitleOverrides()
+                if path == \SubtitleStyle.font { custom.font = s.font }
+                if path == \SubtitleStyle.rgb { custom.rgb = s.rgb }
+                if path == \SubtitleStyle.baseline { custom.heights[original.shape.rawValue] = s.baseline }
+                clip.brandOverrides = custom
+            }
         })
     }
     private var color: Binding<Color> {
         Binding(get: {
-            let n = clip.subtitleStyle?.rgb ?? 0xffffff
+            let n = appearance.rgb
             return Color(red: Double((n >> 16) & 255) / 255, green: Double((n >> 8) & 255) / 255, blue: Double(n & 255) / 255)
         }, set: { c in
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
@@ -49,15 +62,15 @@ struct SubtitleEditor: View {
         NavigationStack {
             Form {
                 Section {
-                    InspectorStill(clip: clip, shape: original.shape, time: time, guide: guide).listRowInsets(EdgeInsets())
+                    InspectorStill(clip: styledClip, shape: original.shape, time: time, guide: guide).listRowInsets(EdgeInsets())
                     Slider(value: $time, in: clip.start...clip.end).accessibilityLabel("Subtitle preview time")
                     Picker("Safe-area guide", selection: $guide) { ForEach(["Off", "Reels", "TikTok", "Facebook"], id: \.self) { Text($0) } }
                 } footer: { if guide != "Off" { Text("Shading approximates app controls and appears only in this preview.") } }
                 Section("Subtitle style") {
                     Picker("Font", selection: style(\.font)) { ForEach(SubtitleFont.allCases, id: \.self) { Text($0.rawValue) } }
                     ColorPicker("Text color", selection: color, supportsOpacity: false)
-                    ValueSlider(title: "Size", value: style(\.scale), range: 0.7...1.8, display: String(format: "%.0f%%", (clip.subtitleStyle?.scale ?? 1) * 100))
-                    ValueSlider(title: "Height above bottom", value: style(\.baseline), range: 0.04...0.76, display: String(format: "%.0f%%", (clip.subtitleStyle?.baseline ?? 0.23) * 100))
+                    ValueSlider(title: "Size", value: style(\.scale), range: 0.7...1.8, display: String(format: "%.0f%%", appearance.scale * 100))
+                    ValueSlider(title: "Height above bottom", value: style(\.baseline), range: 0.04...0.76, display: String(format: "%.0f%%", appearance.baseline * 100))
                 }
                 Section("Transcript") {
                     Button("Transcribe clip on device") {
@@ -85,6 +98,10 @@ struct SubtitleEditor: View {
                             Spacer()
                             Menu {
                                 Button("Edit subtitle") { time = max(clip.start, item.start); cue = item }
+                                Button("Add or replace B-roll") { rollCue = item }
+                                if (clip.cutaways ?? []).contains(where: { $0.start < item.end && $0.end > item.start }) {
+                                    Button("Remove B-roll") { clip.cutaways?.removeAll { $0.start < item.end && $0.end > item.start } }
+                                }
                                 Button("Record this line again") {
                                     if UIImagePickerController.isSourceTypeAvailable(.camera) { retake = item }
                                     else { message = "Retakes need an iPhone camera." }
@@ -100,11 +117,21 @@ struct SubtitleEditor: View {
                     ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) { Button("Apply") {
                         var draft = original; draft.clips[index] = clip
-                        if apply(draft, nil) { dismiss() } else { message = library.error ?? "Could not save subtitles." }
+                        if apply(draft, nil) { keepRolls(in: draft); dismiss() } else { message = library.error ?? "Could not save subtitles." }
                     }.disabled(busy) }
                 }
         }.onDisappear { job?.cancel() }
         .confirmationDialog("Replace this clip’s visible subtitles with a new transcript?", isPresented: $confirm) { Button("Transcribe again") { transcribe() } }
+        .sheet(item: $rollCue) { line in
+            CutawayStudio(cutID: original.id, clipID: clip.id, cue: line, shape: original.shape) { staged, kind in
+                let start = max(clip.start, line.start), end = min(clip.end, line.end)
+                var rolls = (clip.cutaways ?? []).filter { $0.end <= start || $0.start >= end }
+                rolls.append(Cutaway(file: staged.url.lastPathComponent, kind: kind, start: start, end: end))
+                clip.cutaways = rolls
+                rollMedia.append(staged)
+                message = "B-roll added. Tap Apply to save and preview."
+            }
+        }
         .sheet(item: $cue) { item in
             CueForm(cue: item, clip: clip) { edited in
                 var list = (clip.subtitles ?? []).filter { $0.id != edited.id }; list.append(edited)
@@ -123,9 +150,12 @@ struct SubtitleEditor: View {
         .sheet(item: $review, onDismiss: discardStagedFile) { proposed in
             EditReview(cut: proposed, time: reviewTime) {
                 guard apply(proposed, reviewTime) else { return false }
-                stagedFile = nil; review = nil; dismiss(); return true
+                keepRolls(in: proposed); stagedFile = nil; review = nil; dismiss(); return true
             }
         }
+    }
+    private func keepRolls(in cut: Cut) {
+        for staged in rollMedia where cut.mediaFiles.contains(staged.url.lastPathComponent) { staged.keep() }
     }
     private func discardStagedFile() {
         if let stagedFile { try? FileManager.default.removeItem(at: stagedFile); self.stagedFile = nil }
@@ -138,7 +168,7 @@ struct SubtitleEditor: View {
             do {
                 var (take, _, _) = try await inspectMovie(url, grade: clip.grade)
                 try Task.checkCancellation()
-                take.subtitleStyle = clip.subtitleStyle
+                take.subtitleStyle = clip.subtitleStyle; take.brandOverrides = clip.brandOverrides
                 take.subtitles = [Subtitle(start: 0, end: take.end, text: line.text)]
                 propose(line.start, line.end, replacement: take)
                 if review == nil { discardStagedFile() }
@@ -235,9 +265,10 @@ private struct RetakeRecorder: UIViewControllerRepresentable {
     }
 }
 
-private struct EditReview: View {
+struct EditReview: View {
     let cut: Cut
     let time: Double
+    var actionTitle = "Keep edit"
     let keep: () -> Bool
     @EnvironmentObject private var library: Library
     @State private var saveError: String?
@@ -251,7 +282,7 @@ private struct EditReview: View {
                 else if !message.isEmpty { Text(message) } else { ProgressView() }
             }.navigationTitle("Preview edit").toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Discard") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Keep edit") { if !keep() { saveError = library.error ?? "Could not save edit." } }.disabled(player == nil) }
+                ToolbarItem(placement: .confirmationAction) { Button(actionTitle) { if !keep() { saveError = library.error ?? "Could not save edit." } }.disabled(player == nil) }
             }
         }.task {
             do {

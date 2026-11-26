@@ -6,6 +6,8 @@ struct FinishedTake {
     let url: URL
     let grade: Grade
     let name: String
+    let script: Script?
+    let moments: [Double]
 }
 
 // Session configuration is confined to work, preview frames to displayQueue, and observable state to the main queue.
@@ -41,6 +43,8 @@ final class Camera: NSObject, @unchecked Sendable, ObservableObject, AVCaptureFi
     private var monitorGrade = Grade()
     private var takeGrade = Grade()
     private var takeName = ""
+    private var takeScript: Script?
+    private var moments = [Double]()
     private var captureAngle: CGFloat = 90
     private var previewAngle: CGFloat = 90
     @Published private(set) var monitorDevice: AVCaptureDevice?
@@ -219,7 +223,7 @@ final class Camera: NSObject, @unchecked Sendable, ObservableObject, AVCaptureFi
             }
         }
     }
-    @MainActor func start(grade: Grade, name: String) {
+    @MainActor func start(grade: Grade, name: String, script: Script? = nil) {
         guard status == .ready, !busy, !recording else { return }
         busy = true
         work.async {
@@ -228,11 +232,31 @@ final class Camera: NSObject, @unchecked Sendable, ObservableObject, AVCaptureFi
             }
             do {
                 let url = try Vault.newURL(ext: "mov")
-                self.takeGrade = grade; self.takeName = name
+                self.takeGrade = grade; self.takeName = name; self.takeScript = script; self.moments = []
                 self.stopWhenStarted = false
                 self.pendingRecording = true
                 self.movie.startRecording(to: url, recordingDelegate: self)
             } catch { DispatchQueue.main.async { self.busy = false; self.message = error.localizedDescription } }
+        }
+    }
+    func markMoment() {
+        work.async {
+            let time = self.movie.recordedDuration.seconds
+            if self.movie.isRecording, time.isFinite { self.moments.append(max(0, time)) }
+        }
+    }
+
+    func microphoneLevels() async -> (average: Float, peak: Float)? {
+        await withCheckedContinuation { continuation in
+            work.async {
+                let input = self.speechAudio.connection(with: .audio) ?? self.movie.connection(with: .audio)
+                let channels = input?.audioChannels ?? []
+                guard let average = channels.map(\.averagePowerLevel).max(),
+                      let peak = channels.map(\.peakHoldLevel).max(), self.session.isRunning else {
+                    continuation.resume(returning: nil); return
+                }
+                continuation.resume(returning: (average, peak))
+            }
         }
     }
     @MainActor func stop() {
@@ -249,7 +273,7 @@ final class Camera: NSObject, @unchecked Sendable, ObservableObject, AVCaptureFi
         let success = ns == nil || ns?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool == true
         work.async {
             self.pendingRecording = false
-            let take = FinishedTake(url: url, grade: self.takeGrade, name: self.takeName)
+            let take = FinishedTake(url: url, grade: self.takeGrade, name: self.takeName, script: self.takeScript, moments: self.moments)
             if !self.active, self.session.isRunning { self.session.stopRunning() }
             if self.active && self.configureAfterFinish { self.configure() } else { self.updateConnections() }
             DispatchQueue.main.async {

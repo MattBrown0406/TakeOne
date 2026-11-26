@@ -72,8 +72,9 @@ struct WorkspaceView: View {
                 camera.finished = nil
                 Task {
                     do {
-                        let (clip, shape, definition) = try await inspectMovie(take.url, grade: take.grade)
-                        let cut = Cut(name: take.name, clips: [clip], shape: shape, definition: definition)
+                        var (clip, shape, definition) = try await inspectMovie(take.url, grade: take.grade)
+                        clip.moments = take.moments
+                        let cut = Cut(name: take.name, clips: [clip], shape: shape, definition: definition, recordedScript: take.script, takeSource: take.script == nil ? nil : clip)
                         if library.save(cut) { desk = .cuts; editor = cut }
                     } catch { library.error = error.localizedDescription }
                 }

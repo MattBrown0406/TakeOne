@@ -32,6 +32,25 @@ struct StudioView: View {
     private var locked: Bool { camera.recording || camera.busy || counting != nil }
     private var script: Script? { library.script }
     private var compact: Bool { vertical == .compact }
+    private var remoteState: RemoteState {
+        RemoteState(available: scene == .active && panel == nil && camera.status == .ready,
+                    recording: camera.recording, scrolling: running, countdown: counting ?? 0, speed: Int(speed), busy: camera.busy)
+    }
+    private func watchAction(_ command: RemoteAction) -> Bool {
+        guard remoteState.available else { return false }
+        switch command {
+        case .start: guard !locked else { return false }; beginCount()
+        case .stop: guard camera.recording && !camera.busy else { return false }; camera.stop()
+        case .cancelCountdown: guard counting != nil else { return false }; cancelCount()
+        case .pause: running = false
+        case .play: guard script != nil && showText else { return false }; running = true
+        case .faster: speed = min(260, speed + 5)
+        case .slower: speed = max(50, speed - 5)
+        case .mark: guard camera.recording else { return false }; camera.markMoment()
+        case .refresh: break
+        }
+        return true
+    }
     private var sessionKey: String { "\(definition.rawValue)-\(front)-\(scene == .active)-\(retry)" }
     var body: some View {
         VStack(spacing: compact ? 4 : 10) {
@@ -74,8 +93,17 @@ struct StudioView: View {
             if status == .ready && manualFocus { camera.setFocusPosition(lensPosition) }
         }
         .onChange(of: grade) { _, value in camera.setGrade(value) }
-        .onAppear { camera.setGrade(grade) }
+        .onAppear {
+            camera.setGrade(grade)
+            WatchRemote.shared.handle = watchAction
+            WatchRemote.shared.publish(remoteState)
+        }
+        .onChange(of: remoteState) { _, state in
+            WatchRemote.shared.handle = watchAction
+            WatchRemote.shared.publish(state)
+        }
         .onDisappear {
+            WatchRemote.shared.handle = nil; WatchRemote.shared.publish(RemoteState())
             voice.stop(); cancelCount(); camera.suspend(); capturing = false; UIApplication.shared.isIdleTimerDisabled = false
         }
         .sheet(item: $panel) { sheet in
@@ -218,6 +246,7 @@ struct StudioView: View {
                     Picker("Lens", selection: $front) { Text("Front").tag(true); Text("Rear").tag(false) }
                     Picker("Countdown", selection: $countIn) { ForEach([0, 3, 5], id: \.self) { Text($0 == 0 ? "Off" : "\($0)s").tag($0) } }
                 }
+                SoundCheckSection(camera: camera, script: script?.body ?? "")
                 Section("Focus") {
                     if camera.manualFocusAvailable {
                         Toggle("Manual focus", isOn: $manualFocus)
@@ -265,7 +294,7 @@ struct StudioView: View {
             }
             counting = nil
             guard !Task.isCancelled, scene == .active else { return }
-            camera.start(grade: grade, name: script?.displayTitle ?? "New take")
+            camera.start(grade: grade, name: script?.displayTitle ?? "New take", script: script)
         }
     }
 }

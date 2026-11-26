@@ -5,7 +5,7 @@ A native iPhone teleprompter, recorder, and multi-clip video editor for iOS 17 a
 ## Run on an iPhone
 
 1. Open `TakeOne.xcodeproj` in Xcode 16.3 or later on a Mac.
-2. Select the TakeOne target. Under **Signing & Capabilities**, select your Apple development team. Use a unique bundle identifier if Xcode requests one.
+2. Select your development team under **Signing & Capabilities** for both TakeOne and TakeOneWatch. If Xcode requests a unique identifier, change the project-level build setting `TAKEONE_BUNDLE_ID` so both bundle identifiers stay paired. Install the iOS and watchOS platforms in Xcode for the embedded Watch target.
 3. Select your connected iPhone as the run destination and press **Run**. Allow camera and microphone access to record.
 
 The project includes a shared scheme, app icon, permission descriptions, and privacy manifest. It has no third-party package dependencies.
@@ -49,6 +49,14 @@ In the script editor, **Write** drafts or rewrites a script. Review the result b
 
 API credentials are stored in the device-only Keychain. The selected provider receives text when you request generation. Video frames and microphone audio are processed on the iPhone. Review your provider account’s retention and billing settings.
 
+## Studio and editing tools
+
+- **Compare takes.** Record multiple takes with the same script, then choose **Scripts → script menu → Compare takes**. Select a sentence and use on-device speech to find its timing in each recording. Audition and adjust the in/out points, choose a delivery for each sentence, and preview the assembly before saving a separate cut. To include an older recording, select the script and use **Link to script** in the cut’s menu.
+- **Check sound.** Open Studio camera settings and tap **Check microphone**. Stay quiet for the first second, then read the displayed line. TakeOne measures the active input for five seconds and reports room, speech, and peak levels with a suggested adjustment.
+- **B-roll.** In **Subtitles → phrase menu → Add or replace B-roll**, choose a photo or video from Photos or Files. For a generated shot, edit the description and select an image or five-second video. Images can use the OpenAI key from AI settings (GPT Image 1.5) or a fal key (FLUX.1 Schnell). Video uses a fal key (Wan 2.6). Generation is billed to the selected provider account. Preview the result, choose **Use for this phrase**, then **Apply**. Only the shot description and generation settings are submitted. A pending job can be checked again from the same phrase. Original narration and subtitles continue through the shot. Short videos are slowed to fill the phrase; longer videos use their opening section.
+- **Brand kits.** Tap the project name in the editor and choose **Brand kits**. Save a subtitle font and color, logo, optional two-second end card, and separate logo and subtitle placements for each format. Tap a saved kit to apply it. The applied kit and B-roll travel with cloud project versions.
+- **Apple Watch.** Install the companion on a paired Apple Watch running watchOS 10 or later, open Studio on iPhone, then open Take One on the watch. Start or stop recording, feel countdown taps, pause or resume the prompter, adjust scroll speed, and mark a good moment. Use the clip actions menu in the editor to jump to a marker. Commands require a live connection to Studio.
+
 ## Supabase project storage
 
 TakeOne uses Supabase email/password authentication. The project storage migration creates the private `takeone-media` bucket and the `takeone_versions` table. For local development, `supabase start` applies it to the local stack. Set the hosted Storage file-size limit to accommodate your longest recordings within your plan allowance.
@@ -73,7 +81,7 @@ It exercises provider request and response contracts with synthetic credentials,
 
 With a local Supabase stack running, `Checks/cloud.sh` exercises real account isolation, multi-chunk media transfers and project restores through the app’s networking code. It creates two disposable accounts in the local stack.
 
-For the media integration check, boot an iOS 17 or newer simulator in Xcode and run the following command. It generates two source movies, renders each transition, and checks exported dimensions, frame rate, duration, subtitle timing and color, and transition pixels. You can pass a simulator UDID to select a specific device.
+For the media integration check, boot an iOS 17 or newer simulator in Xcode and run the following command. It generates source movies and narration, renders each transition, and checks exported dimensions, frame rate, subtitle timing, B-roll frames, narration routing, the logo, and the end card. You can pass a simulator UDID to select a specific device.
 
 ```sh
 Checks/render-on-simulator.sh

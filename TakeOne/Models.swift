@@ -83,6 +83,39 @@ struct FaceSample: Codable, Equatable {
     var y: Double
 }
 
+enum RollKind: String, Codable { case image, video }
+
+struct Cutaway: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var file: String
+    var kind: RollKind
+    var start: Double
+    var end: Double
+}
+
+enum LogoCorner: String, Codable, CaseIterable {
+    case topLeft = "Top left", topRight = "Top right", bottomLeft = "Bottom left", bottomRight = "Bottom right"
+}
+struct BrandPlacement: Codable, Equatable {
+    var corner: LogoCorner = .topRight
+    var baseline = 0.23
+}
+struct BrandKit: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var name = "My brand"
+    var font: SubtitleFont = .modern
+    var rgb = 0xffffff
+    var logo: Data?
+    var endCard = ""
+    var placements = [String: BrandPlacement]()
+    func placement(_ shape: FrameShape) -> BrandPlacement { placements[shape.rawValue] ?? BrandPlacement() }
+}
+struct BrandSubtitleOverrides: Codable, Equatable {
+    var font: SubtitleFont?
+    var rgb: Int?
+    var heights = [String: Double]()
+}
+
 struct Segment: Identifiable, Codable, Equatable {
     var id = UUID()
     var file: String
@@ -93,9 +126,21 @@ struct Segment: Identifiable, Codable, Equatable {
     var grade = Grade()
     var framing: Framing?
     var formats: [String: Framing]?
+    var cutaways: [Cutaway]?
+    var moments: [Double]?
     var facePaths: [String: [FaceSample]]?
     var subtitles: [Subtitle]?
     var subtitleStyle: SubtitleStyle?
+    var brandOverrides: BrandSubtitleOverrides?
+    func subtitleAppearance(brand: BrandKit?, shape: FrameShape) -> SubtitleStyle {
+        var style = subtitleStyle ?? SubtitleStyle()
+        if let brand {
+            style.font = brandOverrides?.font ?? brand.font
+            style.rgb = brandOverrides?.rgb ?? brand.rgb
+            style.baseline = brandOverrides?.heights[shape.rawValue] ?? brand.placement(shape).baseline
+        }
+        return style
+    }
     func framing(for shape: FrameShape) -> Framing { formats?[shape.rawValue] ?? framing ?? Framing() }
     var visibleSubtitles: [Subtitle] {
         (subtitles ?? []).filter { $0.start < end && $0.end > start }.sorted { $0.start < $1.start }
@@ -114,6 +159,14 @@ struct Cut: Identifiable, Codable, Equatable {
     var clips: [Segment]
     var shape: FrameShape
     var definition: Definition
+    var recordedScript: Script?
+    var takeSource: Segment?
+    var brand: BrandKit?
+    mutating func applyBrand(_ kit: BrandKit?) {
+        brand = kit
+        for i in clips.indices { clips[i].brandOverrides = nil }
+    }
+    var endCardDuration: Double { (brand?.endCard.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) ? 0 : 2 }
     var postCopy: String?
     var music: String?
     var musicName: String?
@@ -139,7 +192,7 @@ struct Cut: Identifiable, Codable, Equatable {
         return floor(seconds * scale + 1e-9) / scale
     }
     var duration: Double {
-        clips.indices.reduce(0) { $0 + clips[$1].duration - overlap(after: $1) }
+        clips.indices.reduce(endCardDuration) { $0 + clips[$1].duration - overlap(after: $1) }
     }
     func offset(of id: UUID) -> Double {
         var time: Double = 0
@@ -227,5 +280,57 @@ extension Subtitle {
         }
         guard low > 0, time < cues[low - 1].end else { return nil }
         return cues[low - 1]
+    }
+}
+
+enum SoundAdvice {
+    static func result(room: Float, speech: Float, peak: Float) -> String {
+        if peak >= -1 { return "Peaks are near clipping. Lower the input gain or move the microphone farther away." }
+        if speech < -40 { return "Speech is too quiet. Move the microphone closer and repeat the check." }
+        if room > -37 || speech - room < 12 { return "Background noise competes with your voice. Move to a quieter spot and check again." }
+        return "Voice level and room noise are suitable for recording."
+    }
+}
+
+enum TakeLines {
+    static func sentences(_ text: String) -> [String] {
+        var lines = [String](), current = ""
+        for c in text {
+            current.append(c)
+            if c.isNewline || ".!?。！？".contains(c) {
+                let line = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !tokens(line).isEmpty { lines.append(line) }
+                current = ""
+            }
+        }
+        let last = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tokens(last).isEmpty { lines.append(last) }
+        return lines
+    }
+    private static func tokens(_ text: String) -> [String] {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    }
+    // Only advance past a confidently matched line; later lines can still match a partial take.
+    static func match(_ lines: [String], words: [Subtitle]) -> [Range<Double>?] {
+        let spoken = words.flatMap { word in tokens(word.text).map { ($0, word.start, word.end) } }
+        var cursor = 0
+        return lines.map { line in
+            let wanted = tokens(line)
+            guard let first = wanted.first else { return nil }
+            var best: (start: Int, last: Int, hits: Int)?
+            for i in cursor..<spoken.count where spoken[i].0 == first {
+                var last = i, hits = 1
+                for token in wanted.dropFirst() {
+                    let next = last + 1
+                    if let j = (next..<min(spoken.count, next + 3)).first(where: { spoken[$0].0 == token }) { last = j; hits += 1 }
+                }
+                if hits > (best?.hits ?? 0) { best = (i, last, hits) }
+                if hits == wanted.count { break }
+            }
+            guard let best, best.hits * 4 >= wanted.count * 3,
+                  spoken[best.last].2 > spoken[best.start].1 else { return nil }
+            cursor = best.last + 1
+            return spoken[best.start].1..<spoken[best.last].2
+        }
     }
 }

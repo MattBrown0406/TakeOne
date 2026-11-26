@@ -68,6 +68,7 @@ struct EditorView: View {
     @State private var redo: [Cut] = []
     @State private var tool: EditTool?
     @State private var add = false
+    @State private var brands = false
     @State private var exporting = false
     @State private var subtitles = false
     @State private var creative = false
@@ -116,6 +117,9 @@ struct EditorView: View {
                 }
             }
             .sheet(isPresented: $creative) { CreativeDesk(cut: cut) { commit($0) } }
+            .sheet(isPresented: $brands) {
+                BrandStudio(cut: cut) { kit in var next = cut; next.applyBrand(kit); return commit(next) }
+            }
             .sheet(isPresented: $exporting) { ExportSheet(cut: cut) }
             .alert("Rename cut", isPresented: $rename) {
                 TextField("Cut name", text: $name)
@@ -134,7 +138,13 @@ struct EditorView: View {
     private var header: some View {
         HStack(spacing: 6) {
             Button { dismiss() } label: { Image(systemName: "chevron.left").frame(width: 34, height: 40) }.accessibilityLabel("Back to cuts")
-            Button { name = cut.name; rename = true } label: { Text(cut.name).font(.headline).lineLimit(1) }.accessibilityLabel("Rename \(cut.name)")
+            Menu {
+                Button("Rename cut") { name = cut.name; rename = true }
+                Button("Brand kits") { playback.pause(); brands = true }
+            } label: {
+                HStack(spacing: 4) { Text(cut.name).font(.headline).lineLimit(1); Image(systemName: "chevron.down").font(.caption2) }
+            }.accessibilityLabel("Project actions for " + cut.name)
+
             Spacer()
             Button { restore(back: true) } label: { Image(systemName: "arrow.uturn.backward").frame(width: 29, height: 36) }.disabled(undo.isEmpty).accessibilityLabel("Undo")
             Button { restore(back: false) } label: { Image(systemName: "arrow.uturn.forward").frame(width: 29, height: 36) }.disabled(redo.isEmpty).accessibilityLabel("Redo")
@@ -177,6 +187,11 @@ struct EditorView: View {
                 Button { playback.pause(); creative = true } label: { Label("AI", systemImage: "sparkles") }.font(.caption.bold()).accessibilityLabel("Creative assistant")
                 Button { split() } label: { Label("Split", systemImage: "scissors") }.font(.caption.bold())
                 Menu {
+                    ForEach(Array((clip.moments ?? []).filter { $0 >= clip.start && $0 < clip.end }.enumerated()), id: \.offset) { i, time in
+                        Button("Marked moment " + String(i + 1) + " · " + clockText(time, precise: true)) {
+                            playback.pause(); playback.seek(cut.offset(of: clip.id) + (time - clip.start) / clip.rate)
+                        }
+                    }
                     Button("Move earlier") { move(-1) }.disabled(index == 0)
                     Button("Move later") { move(1) }.disabled(!hasNext)
                     Button("Duplicate clip") {
