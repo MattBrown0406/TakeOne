@@ -1,0 +1,96 @@
+import AVFoundation
+import UIKit
+
+/// Run on a booted iOS Simulator using Checks/render-on-simulator.sh.
+@main
+enum RenderChecks {
+    static func main() async throws {
+        let first = try Vault.newURL(ext: "mov")
+        let second = try Vault.newURL(ext: "mov")
+        defer { for file in [first, second] { try? FileManager.default.removeItem(at: file) } }
+        try await makeMovie(first, red: true)
+        try await makeMovie(second, red: false)
+        var a = try await inspectMovie(first).0
+        let b = try await inspectMovie(second).0
+        a.subtitles = [Subtitle(start: 0.2, end: 0.55, text: "Colored subtitle")]
+        a.subtitleStyle = SubtitleStyle(font: .editorial, rgb: 0x00ff00, scale: 1.5, baseline: 0.25)
+        for style in TransitionStyle.allCases {
+            a.join = Join(style: style, seconds: 0.4)
+            let cut = Cut(name: "Rendering test", clips: [a, b], shape: .vertical, definition: .hd)
+            let timeline = try await Timeline.build(cut)
+            let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+            defer { try? FileManager.default.removeItem(at: output) }
+            guard let export = AVAssetExportSession(asset: timeline.asset, presetName: AVAssetExportPresetHighestQuality) else { throw StudioError("Missing export preset") }
+            export.videoComposition = timeline.video; export.audioMix = timeline.mix
+            export.outputFileType = .mp4; export.outputURL = output
+            await export.export()
+            guard export.status == .completed else { throw export.error ?? StudioError("Export failed") }
+            let asset = AVURLAsset(url: output)
+            guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw StudioError("Export has no picture") }
+            let dimensions = try await track.load(.naturalSize)
+            let rate = try await track.load(.nominalFrameRate)
+            let duration = try await asset.load(.duration).seconds
+            precondition(dimensions == CGSize(width: 1080, height: 1920) && abs(rate - 30) < 0.1 && abs(duration - cut.duration) < 0.05)
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.maximumSize = CGSize(width: 360, height: 640)
+            generator.requestedTimeToleranceBefore = .zero; generator.requestedTimeToleranceAfter = .zero
+            let visible = try await pixels(generator, time: 0.3)
+            let hidden = try await pixels(generator, time: 0.6)
+            precondition(visible.greenPixels > 20 && hidden.greenPixels == 0, "Subtitle timing/color regression")
+            let middle = try await pixels(generator, time: 1.0)
+            switch style {
+            case .cut: precondition(middle.left.0 > 180 && middle.left.2 < 65)
+            case .dissolve: precondition(middle.left.0 > 65 && middle.left.2 > 65)
+            case .dip: precondition(max(middle.left.0, middle.left.2) < 40)
+            case .wipe: precondition(middle.left.2 > 180 && middle.right.0 > 180)
+            }
+            print("Passed real MP4 export, subtitle pixels and " + style.rawValue)
+        }
+    }
+
+    private static func makeMovie(_ url: URL, red: Bool) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 90])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        writer.add(input)
+        guard writer.startWriting() else { throw writer.error ?? StudioError("Could not open writer") }
+        writer.startSession(atSourceTime: .zero)
+        var pixel: CVPixelBuffer?
+        guard CVPixelBufferCreate(nil, 160, 90, kCVPixelFormatType_32BGRA, nil, &pixel) == kCVReturnSuccess, let pixel else { throw StudioError("No pixel buffer") }
+        CVPixelBufferLockBaseAddress(pixel, [])
+        let bytes = CVPixelBufferGetBaseAddress(pixel)!.assumingMemoryBound(to: UInt8.self)
+        for y in 0..<90 {
+            for x in 0..<160 {
+                let i = y * CVPixelBufferGetBytesPerRow(pixel) + x * 4
+                bytes[i] = red ? 0 : 255; bytes[i + 1] = 0; bytes[i + 2] = red ? 255 : 0; bytes[i + 3] = 255
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pixel, [])
+        for n in 0..<36 {
+            let deadline = Date().addingTimeInterval(15)
+            while !input.isReadyForMoreMediaData {
+                guard writer.status == .writing, Date() < deadline else { throw writer.error ?? StudioError("Video writer timed out") }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            guard adaptor.append(pixel, withPresentationTime: CMTime(value: Int64(n), timescale: 30)) else { throw writer.error ?? StudioError("Frame append failed") }
+        }
+        writer.endSession(atSourceTime: CMTime(value: 36, timescale: 30))
+        input.markAsFinished(); await writer.finishWriting()
+        guard writer.status == .completed else { throw writer.error ?? StudioError("Writer failed") }
+    }
+
+    private typealias Pixel = (UInt8, UInt8, UInt8)
+    private static func pixels(_ generator: AVAssetImageGenerator, time: Double) async throws -> (left: Pixel, right: Pixel, greenPixels: Int) {
+        let image = try await generator.image(at: mediaTime(time)).image
+        let w = image.width, h = image.height
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        return try bytes.withUnsafeMutableBytes { raw in
+            guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { throw StudioError("Cannot sample pixels") }
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            func color(_ x: Int) -> Pixel { let i = (h / 2 * w + x) * 4; return (raw[i], raw[i+1], raw[i+2]) }
+            var green = 0
+            for i in stride(from: 0, to: raw.count, by: 4) where raw[i+1] > 140 && raw[i] < 110 && raw[i+2] < 110 { green += 1 }
+            return (color(w / 4), color(3 * w / 4), green)
+        }
+    }
+}

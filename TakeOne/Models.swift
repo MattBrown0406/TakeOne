@@ -1,0 +1,209 @@
+import Foundation
+
+enum Definition: String, Codable, CaseIterable, Identifiable {
+    case hd = "1080p", uhd = "4K"
+    var id: Self { self }
+    var width: Int { self == .uhd ? 3840 : 1920 }
+    var height: Int { self == .uhd ? 2160 : 1080 }
+}
+
+enum FrameShape: String, Codable, CaseIterable, Identifiable {
+    case vertical = "9:16", horizontal = "16:9", square = "1:1"
+    var id: Self { self }
+    var symbol: String {
+        switch self { case .vertical: return "rectangle.portrait"; case .horizontal: return "rectangle"; case .square: return "square" }
+    }
+    func size(_ definition: Definition) -> CGSize {
+        let long = CGFloat(definition.width), short = CGFloat(definition.height)
+        switch self {
+        case .vertical: return CGSize(width: short, height: long)
+        case .horizontal: return CGSize(width: long, height: short)
+        case .square: return CGSize(width: short, height: short)
+        }
+    }
+}
+
+enum Look: String, Codable, CaseIterable, Identifiable {
+    case natural = "Original", cinema = "Cinema", monochrome = "Silver", warm = "Amber", cool = "Coast", faded = "Matte"
+    var id: Self { self }
+}
+
+struct Grade: Codable, Equatable {
+    var look: Look = .natural
+    var blur: Double = 0
+    var exposure: Double = 0
+}
+
+struct Script: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var title = ""
+    var body = ""
+    var updated = Date()
+    var words: Int { body.split(whereSeparator: { $0.isWhitespace }).count }
+    var displayTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Untitled script" : title }
+}
+
+enum TransitionStyle: String, Codable, CaseIterable, Identifiable {
+    case cut = "Cut", dissolve = "Dissolve", dip = "Dip to black", wipe = "Wipe"
+    var id: Self { self }
+}
+
+struct Join: Codable, Equatable {
+    var style: TransitionStyle = .cut
+    var seconds: Double = 0.5
+}
+
+struct Framing: Codable, Equatable {
+    var zoom: Double = 1
+    var horizontal: Double = 0
+    var vertical: Double = 0
+}
+
+enum SubtitleFont: String, Codable, CaseIterable {
+    case modern = "Modern", rounded = "Rounded", editorial = "Editorial", mono = "Mono"
+}
+
+struct SubtitleStyle: Codable, Equatable {
+    var font: SubtitleFont = .modern
+    var rgb: Int = 0xffffff
+    var scale: Double = 1
+    var baseline: Double = 0.23
+}
+
+struct Subtitle: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var start: Double
+    var end: Double
+    var text: String
+}
+
+struct FaceSample: Codable, Equatable {
+    var time: Double
+    var x: Double
+    var y: Double
+}
+
+struct Segment: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var file: String
+    var sourceDuration: Double
+    var start: Double = 0
+    var end: Double
+    var rate: Double = 1
+    var grade = Grade()
+    var framing: Framing?
+    var formats: [String: Framing]?
+    var facePaths: [String: [FaceSample]]?
+    var subtitles: [Subtitle]?
+    var subtitleStyle: SubtitleStyle?
+    func framing(for shape: FrameShape) -> Framing { formats?[shape.rawValue] ?? framing ?? Framing() }
+    var visibleSubtitles: [Subtitle] {
+        (subtitles ?? []).filter { $0.start < end && $0.end > start }.sorted { $0.start < $1.start }
+    }
+    var join: Join?
+    var caption = ""
+    var volume: Double = 1
+    var duration: Double { (end - start) / rate }
+}
+
+struct Cut: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var name: String
+    var created = Date()
+    var clips: [Segment]
+    var shape: FrameShape
+    var definition: Definition
+    var postCopy: String?
+    var music: String?
+    var musicName: String?
+    var musicVolume: Double = 0.25
+    func overlap(after i: Int) -> Double {
+        guard clips.indices.contains(i), clips.indices.contains(i + 1),
+              let join = clips[i].join, join.style != .cut else { return 0 }
+        return max(0, min(join.seconds, clips[i].duration / 2, clips[i + 1].duration / 2))
+    }
+    var duration: Double {
+        clips.indices.reduce(0) { $0 + clips[$1].duration - overlap(after: $1) }
+    }
+    func offset(of id: UUID) -> Double {
+        var time: Double = 0
+        for i in clips.indices {
+            if clips[i].id == id { break }
+            time += clips[i].duration - overlap(after: i)
+        }
+        return time
+    }
+    /// All edit ranges are in source seconds relative to the video track start.
+    mutating func replaceRange(in id: UUID, from lower: Double, to upper: Double, with replacement: Segment?) -> Bool {
+        guard let i = clips.firstIndex(where: { $0.id == id }), lower.isFinite, upper.isFinite else { return false }
+        let old = clips[i]
+        let a = max(old.start, lower), b = min(old.end, upper)
+        guard b - a >= 0.03 else { return false }
+        var pieces: [Segment] = []
+        if a - old.start >= 0.1 { var left = old; left.end = a; left.join = nil; pieces.append(left) }
+        if var insert = replacement { insert.id = UUID(); insert.join = nil; pieces.append(insert) }
+        if old.end - b >= 0.1 { var right = old; right.start = b; right.id = UUID(); pieces.append(right) }
+        guard !pieces.isEmpty || clips.count > 1 else { return false }
+        if !pieces.isEmpty { pieces[0].id = id; pieces[pieces.count - 1].join = old.join }
+        clips.replaceSubrange(i...i, with: pieces)
+        return true
+    }
+    mutating func split(_ id: UUID, at time: Double) -> UUID? {
+        guard let i = clips.firstIndex(where: { $0.id == id }) else { return nil }
+        let source = clips[i].start + (time - offset(of: id)) * clips[i].rate
+        guard source - clips[i].start >= 0.1, clips[i].end - source >= 0.1 else { return nil }
+        // Preserve both neighboring transitions when the split creates shorter clips.
+        let leftDuration = (source - clips[i].start) / clips[i].rate
+        let rightDuration = (clips[i].end - source) / clips[i].rate
+        guard leftDuration + 1e-8 >= 2 * overlap(after: i - 1),
+              rightDuration + 1e-8 >= 2 * overlap(after: i) else { return nil }
+        var right = clips[i]
+        right.id = UUID()
+        right.start = source
+        clips[i].end = source
+        clips[i].join = nil
+        clips.insert(right, at: i + 1)
+        return right.id
+    }
+}
+
+func clockText(_ seconds: Double, precise: Bool = false) -> String {
+    let t = seconds.isFinite ? max(0, seconds) : 0
+    let whole = Int(t)
+    if precise { return String(format: "%02d:%02d.%d", whole / 60, whole % 60, Int(t * 10) % 10) }
+    return String(format: "%02d:%02d", whole / 60, whole % 60)
+}
+
+struct StudioError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+
+extension Framing {
+    static func tracked(_ framing: Framing, path: [FaceSample]?, time: Double, image: CGSize, canvas: CGSize) -> Framing {
+        guard let path, let first = path.first else { return framing }
+        let next = path.firstIndex { $0.time >= time } ?? path.count - 1
+        let b = path[next], a = next > 0 ? path[next - 1] : first
+        let t = max(0, min(1, (time - a.time) / max(0.001, b.time - a.time)))
+        let scale = max(canvas.width / image.width, canvas.height / image.height) * framing.zoom
+        let w = image.width * scale, h = image.height * scale
+        var result = framing
+        if w - canvas.width > 1 { result.horizontal = max(-1, min(1, (2 * (a.x + (b.x - a.x) * t) - 1) * w / (w - canvas.width) + framing.horizontal)) }
+        if h - canvas.height > 1 { result.vertical = max(-1, min(1, (2 * (a.y + (b.y - a.y) * t) - 1) * h / (h - canvas.height) + framing.vertical)) }
+        return result
+    }
+}
+
+extension Subtitle {
+    static func active(in cues: [Subtitle], at time: Double) -> Subtitle? {
+        var low = 0, high = cues.count
+        while low < high {
+            let mid = (low + high) / 2
+            if cues[mid].start <= time { low = mid + 1 } else { high = mid }
+        }
+        guard low > 0, time < cues[low - 1].end else { return nil }
+        return cues[low - 1]
+    }
+}
