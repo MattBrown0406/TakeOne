@@ -6,7 +6,8 @@ import UniformTypeIdentifiers
 struct SubtitleEditor: View {
     let original: Cut
     let index: Int
-    let apply: (Cut, Double?) -> Void
+    @EnvironmentObject private var library: Library
+    let apply: (Cut, Double?) -> Bool
     @Environment(\.dismiss) private var dismiss
     @State private var clip: Segment
     @State private var time: Double
@@ -21,7 +22,7 @@ struct SubtitleEditor: View {
     @State private var message = ""
     @State private var confirm = false
     @State private var job: Task<Void, Never>?
-    init(cut: Cut, index: Int, playhead: Double, apply: @escaping (Cut, Double?) -> Void) {
+    init(cut: Cut, index: Int, playhead: Double, apply: @escaping (Cut, Double?) -> Bool) {
         original = cut; self.index = index; self.apply = apply
         let clip = cut.clips[index]
         _clip = State(initialValue: clip)
@@ -98,7 +99,8 @@ struct SubtitleEditor: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) { Button("Apply") {
-                        var draft = original; draft.clips[index] = clip; apply(draft, nil); dismiss()
+                        var draft = original; draft.clips[index] = clip
+                        if apply(draft, nil) { dismiss() } else { message = library.error ?? "Could not save subtitles." }
                     }.disabled(busy) }
                 }
         }.onDisappear { job?.cancel() }
@@ -120,8 +122,8 @@ struct SubtitleEditor: View {
         }
         .sheet(item: $review, onDismiss: discardStagedFile) { proposed in
             EditReview(cut: proposed, time: reviewTime) {
-                stagedFile = nil
-                apply(proposed, reviewTime); review = nil; dismiss()
+                guard apply(proposed, reviewTime) else { return false }
+                stagedFile = nil; review = nil; dismiss(); return true
             }
         }
     }
@@ -236,7 +238,9 @@ private struct RetakeRecorder: UIViewControllerRepresentable {
 private struct EditReview: View {
     let cut: Cut
     let time: Double
-    let keep: () -> Void
+    let keep: () -> Bool
+    @EnvironmentObject private var library: Library
+    @State private var saveError: String?
     @Environment(\.dismiss) var dismiss
     @State private var player: AVPlayer?
     @State private var message = ""
@@ -247,7 +251,7 @@ private struct EditReview: View {
                 else if !message.isEmpty { Text(message) } else { ProgressView() }
             }.navigationTitle("Preview edit").toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Discard") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Keep edit", action: keep).disabled(player == nil) }
+                ToolbarItem(placement: .confirmationAction) { Button("Keep edit") { if !keep() { saveError = library.error ?? "Could not save edit." } }.disabled(player == nil) }
             }
         }.task {
             do {
@@ -258,5 +262,6 @@ private struct EditReview: View {
                 if !Task.isCancelled { p.play() }
             } catch { message = error.localizedDescription }
         }.onDisappear { player?.pause() }
+            .alert("Save edit", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) { Button("OK") {} } message: { Text(saveError ?? "") }
     }
 }

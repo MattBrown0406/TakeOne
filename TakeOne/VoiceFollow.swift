@@ -30,6 +30,8 @@ final class VoiceFollower: ObservableObject {
     private var task: SFSpeechRecognitionTask?
     private var generation = UUID()
     private var matcher = ScriptMatcher("")
+    private var matchedScript = ""
+    private var matchedReset: Int?
     func stop() {
         generation = UUID(); input?.set(nil); input = nil; task?.cancel(); task = nil
         if let engine {
@@ -43,8 +45,11 @@ final class VoiceFollower: ObservableObject {
         }
         engine = nil; listening = false
     }
-    func start(script: String, cameraInput: SpeechInput?, allowPermissionPrompt: Bool = true) async {
-        stop(); offset = nil; message = ""; let token = generation
+    func start(script: String, reset: Int, cameraInput: SpeechInput?, allowPermissionPrompt: Bool = true) async {
+        stop(); message = ""; let token = generation
+        if matchedScript != script || matchedReset != reset {
+            matcher = ScriptMatcher(script); matchedScript = script; matchedReset = reset; offset = nil
+        }
         do {
             if !allowPermissionPrompt && SFSpeechRecognizer.authorizationStatus() != .authorized {
                 throw StudioError("Enable voice-follow before recording to grant speech access. Timed scrolling is active.")
@@ -69,7 +74,7 @@ final class VoiceFollower: ObservableObject {
                 self.engine = engine; try engine.start()
             }
             guard token == generation else { return }
-            matcher = ScriptMatcher(script); self.recognizer = recognizer; self.input = input
+            self.recognizer = recognizer; self.input = input
             listening = true; beginPass(token)
         } catch {
             if !Task.isCancelled && token == generation { stop(); message = error.localizedDescription }

@@ -26,7 +26,7 @@ struct SuggestedEdit: Decodable, Identifiable {
     func revised(_ original: Segment) -> Segment? {
         var result = original
         let a = trimStart ?? original.start, b = trimEnd ?? original.end
-        guard a.isFinite, b.isFinite, a >= original.start, b <= original.end, b - a >= 0.1 else { return nil }
+        guard a.isFinite, b.isFinite, a >= original.start, b <= original.end, b - a >= min(0.1, original.end - original.start) else { return nil }
         result.start = a; result.end = b
         if let rate { guard [0.5, 0.75, 1, 1.25, 1.5, 2].contains(rate) else { return nil }; result.rate = rate }
         if let look { guard let value = Look(rawValue: look) else { return nil }; result.grade.look = value }

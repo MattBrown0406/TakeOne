@@ -8,13 +8,16 @@ struct EditInspector: View {
     @State private var draft: Cut
     let index: Int
     let tool: EditTool
-    let apply: (Cut) -> Void
+    @EnvironmentObject private var library: Library
+    let apply: (Cut) -> Bool
     @State private var importing = false
     @State private var error: String?
     @State private var trimEndPreview = false
     @State private var tracking = false
+    @State private var pendingMusic: StagedMedia?
+    @State private var importTask: Task<Void, Never>?
     @State private var musicBusy = false
-    init(initial: Cut, index: Int, tool: EditTool, apply: @escaping (Cut) -> Void) {
+    init(initial: Cut, index: Int, tool: EditTool, apply: @escaping (Cut) -> Bool) {
         _draft = State(initialValue: initial); self.index = index; self.tool = tool; self.apply = apply
     }
     private var clip: Segment { draft.clips[index] }
@@ -31,11 +34,12 @@ struct EditInspector: View {
             var formats = clip.formats ?? [:]; formats[draft.shape.rawValue] = framing; draft.clips[index].formats = formats
         })
     }
+    private var minimumTrim: Double { min(0.1, clip.end - clip.start) }
     @ViewBuilder private var trimControls: some View {
         Section("Source range") {
-            ValueSlider(title: "In point", value: binding(\.start), range: 0...max(0.001, clip.end - 0.1), step: 0.01, display: clockText(clip.start, precise: true))
+            ValueSlider(title: "In point", value: binding(\.start), range: 0...max(0, clip.end - minimumTrim), step: 0.01, display: clockText(clip.start, precise: true))
                 .onChange(of: clip.start) { _, _ in trimEndPreview = false }
-            ValueSlider(title: "Out point", value: binding(\.end), range: min(clip.start + 0.1, clip.sourceDuration - 0.001)...clip.sourceDuration, step: 0.01, display: clockText(clip.end, precise: true))
+            ValueSlider(title: "Out point", value: binding(\.end), range: min(clip.sourceDuration, clip.start + minimumTrim)...clip.sourceDuration, step: 0.01, display: clockText(clip.end, precise: true))
                 .onChange(of: clip.end) { _, _ in trimEndPreview = true }
             Button("Restore full clip") { draft.clips[index].start = 0; draft.clips[index].end = clip.sourceDuration }
         }
@@ -86,7 +90,7 @@ struct EditInspector: View {
             if let name = draft.musicName {
                 LabeledContent("File", value: name)
                 ValueSlider(title: "Music volume", value: $draft.musicVolume, range: 0...1, display: "\(Int(draft.musicVolume * 100))%")
-                Button("Remove music", role: .destructive) { draft.music = nil; draft.musicName = nil }
+                Button("Remove music", role: .destructive) { draft.music = nil; draft.musicName = nil; pendingMusic = nil }
             }
             Button { importing = true } label: { Label(draft.music == nil ? "Add audio from Files" : "Replace audio", systemImage: "music.note") }
                 .disabled(musicBusy)
@@ -140,15 +144,20 @@ struct EditInspector: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                    ToolbarItem(placement: .confirmationAction) { Button(tool == .join ? "Apply & play" : "Apply") { apply(draft); dismiss() }.disabled(musicBusy || tracking) }
+                    ToolbarItem(placement: .confirmationAction) { Button(tool == .join ? "Apply & play" : "Apply") {
+                        if apply(draft) { pendingMusic?.keep(); dismiss() }
+                        else { error = library.error }
+                    }.disabled(musicBusy || tracking) }
                 }
         }.presentationDetents([.medium, .large])
             .fileImporter(isPresented: $importing, allowedContentTypes: [.audio]) { result in
                 do {
                     let url = try result.get()
-                    Task { await loadAudio(url) }
+                    importTask?.cancel()
+                    importTask = Task { await loadAudio(url) }
                 } catch { self.error = error.localizedDescription }
             }
+            .onDisappear { importTask?.cancel() }
             .alert("Editor", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") {} } message: { Text(error ?? "") }
     }
     private func symbol(_ style: TransitionStyle) -> String {
@@ -163,11 +172,10 @@ struct EditInspector: View {
                 let asset = AVURLAsset(url: url)
                 guard let audio = try await asset.loadTracks(withMediaType: .audio).first,
                       try await audio.load(.timeRange).duration.seconds > 0 else { throw StudioError("Choose a file with an audio track.") }
-                let dest = try Vault.newURL(ext: url.pathExtension)
-                try FileManager.default.copyItem(at: url, to: dest)
-                return dest
+                return try StagedMedia(copying: url)
             }.value
-            draft.music = dest.lastPathComponent; draft.musicName = url.lastPathComponent
+            try Task.checkCancellation()
+            pendingMusic = dest; draft.music = dest.url.lastPathComponent; draft.musicName = url.lastPathComponent
         } catch { self.error = error.localizedDescription }
     }
 }
@@ -175,7 +183,7 @@ struct EditInspector: View {
 struct AddClipSheet: View {
     @EnvironmentObject var library: Library
     @Environment(\.dismiss) var dismiss
-    let add: (Segment) -> Void
+    let add: (Segment) -> Bool
     @State private var item: PhotosPickerItem?
     @State private var loading = false
     @State private var error: String?
@@ -189,7 +197,7 @@ struct AddClipSheet: View {
                 ForEach(library.catalog.cuts) { cut in
                     Section(cut.name) {
                         ForEach(Array(cut.clips.enumerated()), id: \.element.id) { index, clip in
-                            Button { add(clip); dismiss() } label: {
+                            Button { if add(clip) { dismiss() } else { error = library.error } } label: {
                                 HStack {
                                     Thumbnail(file: clip.file, time: clip.start).frame(width: 58, height: 45).clipShape(RoundedRectangle(cornerRadius: 7))
                                     Text("Clip \(index + 1)"); Spacer(); Text(clockText(clip.duration, precise: true)).foregroundStyle(.secondary)
@@ -201,11 +209,12 @@ struct AddClipSheet: View {
             }.navigationTitle("Add clip").toolbar { Button("Close") { dismiss() } }
         }.task(id: item) {
             guard let item else { return }; loading = true
-            defer { loading = false }
+            defer { loading = false; self.item = nil }
             do {
                 guard let movie = try await item.loadTransferable(type: ImportedMovie.self) else { throw StudioError("Could not load the selected video.") }
                 let (clip, _, _) = try await inspectMovie(movie.url)
-                try Task.checkCancellation(); add(clip); dismiss()
+                try Task.checkCancellation()
+                if add(clip) { movie.staged.keep(); dismiss() } else { error = library.error }
             } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }.alert("Import", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) { Button("OK") {} } message: { Text(error ?? "") }
     }

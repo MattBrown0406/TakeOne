@@ -56,9 +56,9 @@ struct StudioView: View {
             if scene == .active { await camera.activate(definition: definition, front: front) }
             else { cancelCount(); camera.suspend() }
         }
-        .task(id: "\(running)-\(voiceMode)-\(reset)-\(camera.hasSpeechInput)-\(scene == .active)") {
-            if running && voiceMode && camera.hasSpeechInput && scene == .active, let script {
-                await voice.start(script: script.body, cameraInput: camera.speechInput, allowPermissionPrompt: !camera.recording)
+        .task(id: "\(running)-\(showText)-\(voiceMode)-\(reset)-\(camera.hasSpeechInput)-\(scene == .active)") {
+            if running && showText && voiceMode && camera.hasSpeechInput && scene == .active, let script {
+                await voice.start(script: script.body, reset: reset, cameraInput: camera.speechInput, allowPermissionPrompt: !camera.recording)
             } else { voice.stop() }
         }
         .task(id: voiceMode) {
@@ -163,7 +163,10 @@ struct StudioView: View {
                     Image(systemName: "viewfinder").font(.title).foregroundStyle(Color.lime)
                     Text("Camera unavailable").font(.headline)
                     Text(reason).font(.subheadline).foregroundStyle(Color.muted)
-                    Button("Retry camera") { retry += 1 }.tint(.lime)
+                    HStack {
+                        Button("Retry camera") { retry += 1 }
+                        Button("Camera settings") { panel = .camera }.disabled(locked)
+                    }.tint(.lime)
                 case .ready: EmptyView()
                 }
             }.padding(16).multilineTextAlignment(.center)

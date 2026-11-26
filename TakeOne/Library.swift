@@ -3,23 +3,12 @@ import AVFoundation
 import PhotosUI
 import UniformTypeIdentifiers
 
-enum Vault {
-    static let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("TakeOne", isDirectory: true)
-    static let media = root.appendingPathComponent("Media", isDirectory: true)
-    static func url(_ file: String) -> URL { media.appendingPathComponent(file) }
-    static func newURL(ext: String) throws -> URL {
-        try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
-        return url(UUID().uuidString).appendingPathExtension(ext.isEmpty ? "mov" : ext)
-    }
-}
-
 struct ImportedMovie: Transferable {
-    let url: URL
+    let staged: StagedMedia
+    var url: URL { staged.url }
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(importedContentType: .movie) { incoming in
-            let dest = try Vault.newURL(ext: incoming.file.pathExtension)
-            try FileManager.default.copyItem(at: incoming.file, to: dest)
-            return Self(url: dest)
+            return try Self(staged: StagedMedia(copying: incoming.file))
         }
     }
 }
@@ -51,6 +40,7 @@ final class Library: ObservableObject {
     @Published var error: String?
     private let file = Vault.root.appendingPathComponent("Library.json")
     private var writable = true
+    private var retiredFiles = Set<String>()
     init() {
         let intro = Script(title: "My first take", body: "Every good story starts with a first take.\n\nLook into the lens, take a breath, and speak like you’re talking to a friend.\n\nThis is your space to make something worth sharing.")
         catalog = Catalog(scripts: [intro], selected: intro.id, cuts: [])
@@ -85,18 +75,23 @@ final class Library: ObservableObject {
     }
     func deleteScript(_ id: UUID) { change { c in c.scripts.removeAll { $0.id == id }; if c.selected == id { c.selected = nil } } }
     @discardableResult func save(_ cut: Cut) -> Bool {
-        change { c in
+        let previous = catalog.cuts.first { $0.id == cut.id }
+        let saved = change { c in
             if let i = c.cuts.firstIndex(where: { $0.id == cut.id }) { c.cuts[i] = cut }
             else { c.cuts.insert(cut, at: 0) }
         }
+        if saved, let previous { retiredFiles.formUnion(previous.mediaFiles.subtracting(cut.mediaFiles)) }
+        return saved
+    }
+    // Undo can restore old media until the editor closes. Other cuts can share it indefinitely.
+    func finishEditing() {
+        Vault.release(&retiredFiles, usedBy: catalog.cuts)
     }
     func deleteCut(_ id: UUID) {
         guard let cut = catalog.cuts.first(where: { $0.id == id }) else { return }
         if change({ $0.cuts.removeAll { $0.id == id } }) {
-            let inUse = Set(catalog.cuts.flatMap { $0.clips.map(\.file) + [$0.music].compactMap { $0 } })
-            for file in Set(cut.clips.map(\.file) + [cut.music].compactMap { $0 }).subtracting(inUse) {
-                try? FileManager.default.removeItem(at: Vault.url(file))
-            }
+            retiredFiles.formUnion(cut.mediaFiles)
+            finishEditing()
         }
     }
 }

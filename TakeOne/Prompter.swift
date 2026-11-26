@@ -90,6 +90,7 @@ final class CueText: UITextView {
 
 struct RehearsalView: View {
     let script: Script
+    @Environment(\.scenePhase) private var scene
     @Environment(\.dismiss) private var dismiss
     @AppStorage("cueWPM") private var speed = 125.0
     @AppStorage("cueSize") private var fontSize = 27.0
@@ -118,8 +119,10 @@ struct RehearsalView: View {
             if voiceMode && !voice.message.isEmpty { Text(voice.message).font(.caption) }
             ValueSlider(title: "Reading pace", value: $speed, range: 50...260, step: 1, display: "\(Int(speed)) wpm")
         }.padding(16).background(Color.ink.ignoresSafeArea())
-        .task(id: "\(running)-\(voiceMode)-\(reset)") {
-            if running && voiceMode { await voice.start(script: script.body, cameraInput: nil) } else { voice.stop() }
+        .task(id: "\(running)-\(voiceMode)-\(reset)-\(scene == .background)") {
+            if scene == .background { running = false; voice.stop() }
+            else if running && voiceMode { await voice.start(script: script.body, reset: reset, cameraInput: nil) }
+            else { voice.stop() }
         }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear { voice.stop(); UIApplication.shared.isIdleTimerDisabled = false }

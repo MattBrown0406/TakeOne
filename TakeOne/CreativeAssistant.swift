@@ -2,13 +2,13 @@ import Foundation
 import Security
 import SwiftUI
 
-enum Credentials {
-    private static func query(_ provider: AIProvider) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "TakeOne.AI",
-         kSecAttrAccount as String: provider.rawValue]
+enum DeviceSecret {
+    private static func query(_ account: String, _ service: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+         kSecAttrAccount as String: account]
     }
-    static func read(_ provider: AIProvider) throws -> String? {
-        var q = query(provider)
+    static func read(_ account: String, service: String) throws -> String? {
+        var q = query(account, service)
         q[kSecReturnData as String] = true
         var result: CFTypeRef?
         let status = SecItemCopyMatching(q as CFDictionary, &result)
@@ -16,21 +16,23 @@ enum Credentials {
         guard status == errSecSuccess, let data = result as? Data, let key = String(data: data, encoding: .utf8) else { throw StudioError("Unable to read the device Keychain.") }
         return key
     }
-    static func save(_ key: String, for provider: AIProvider) throws {
-        let q = query(provider)
+    static func save(_ key: String, for account: String, service: String) throws {
+        let q = query(account, service)
         let attrs: [String: Any] = [kSecValueData as String: Data(key.utf8), kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
         var status = SecItemUpdate(q as CFDictionary, attrs as CFDictionary)
         if status == errSecItemNotFound { status = SecItemAdd(q.merging(attrs) { _, b in b } as CFDictionary, nil) }
         guard status == errSecSuccess else { throw StudioError("Could not save the key in Keychain.") }
     }
-    static func remove(_ provider: AIProvider) throws {
-        let status = SecItemDelete(query(provider) as CFDictionary)
+    static func remove(_ account: String, service: String) throws {
+        let status = SecItemDelete(query(account, service) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw StudioError("Could not remove the saved key.") }
     }
 }
 
-private final class FixedHost: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+enum Credentials {
+    static func read(_ provider: AIProvider) throws -> String? { try DeviceSecret.read(provider.rawValue, service: "TakeOne.AI") }
+    static func save(_ key: String, for provider: AIProvider) throws { try DeviceSecret.save(key, for: provider.rawValue, service: "TakeOne.AI") }
+    static func remove(_ provider: AIProvider) throws { try DeviceSecret.remove(provider.rawValue, service: "TakeOne.AI") }
 }
 
 enum AIClient {
@@ -87,7 +89,8 @@ struct ProviderSettings: View {
 
 struct CreativeDesk: View {
     let original: Cut
-    let apply: (Cut) -> Void
+    @EnvironmentObject private var library: Library
+    let apply: (Cut) -> Bool
     @Environment(\.dismiss) private var dismiss
     @AppStorage("aiProvider") private var provider: AIProvider = .openAI
     @State private var instructions = ""
@@ -99,7 +102,7 @@ struct CreativeDesk: View {
     @State private var busy = false
     @State private var message = ""
     @State private var work: Task<Void, Never>?
-    init(cut: Cut, apply: @escaping (Cut) -> Void) { original = cut; self.apply = apply; _post = State(initialValue: cut.postCopy ?? "") }
+    init(cut: Cut, apply: @escaping (Cut) -> Bool) { original = cut; self.apply = apply; _post = State(initialValue: cut.postCopy ?? "") }
     var body: some View {
         NavigationStack {
             Form {
@@ -136,7 +139,7 @@ struct CreativeDesk: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Apply") {
                     var next = original; next.postCopy = post
                     for edit in edits where chosen.contains(edit.clip) { if let updated = edit.revised(original.clips[edit.clip - 1]) { next.clips[edit.clip - 1] = updated } }
-                    apply(next); dismiss()
+                    if apply(next) { dismiss() } else { message = library.error ?? "Could not save changes." }
                 }.disabled(busy) }
             }
         }.sheet(isPresented: $settings) { ProviderSettings() }.onDisappear { work?.cancel() }

@@ -45,8 +45,7 @@ final class ExportJob: ObservableObject {
                           exporter.supportedFileTypes.contains(.mp4) else { throw StudioError("MP4 export is unavailable on this device.") }
                     let folder = directory.url.appendingPathComponent(UUID().uuidString, isDirectory: true)
                     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                    let safe = cut.name.components(separatedBy: CharacterSet(charactersIn: "/:\\").union(.controlCharacters)).joined(separator: "-")
-                    let file = folder.appendingPathComponent(String(safe.prefix(75)) + "-" + shape.rawValue.replacingOccurrences(of: ":", with: "x") + ".mp4")
+                    let file = folder.appendingPathComponent(cut.exportFileName(for: shape))
                     exporter.videoComposition = timeline.video; exporter.audioMix = timeline.mix
                     exporter.outputURL = file; exporter.outputFileType = .mp4; exporter.shouldOptimizeForNetworkUse = true
                     session = exporter
@@ -77,6 +76,7 @@ struct ExportSheet: View {
     @StateObject private var job = ExportJob()
     @State private var selected: Set<FrameShape>
     @State private var share = false
+    @State private var cloud = false
     @State private var saved = Set<URL>()
     @State private var saving = false
     init(cut: Cut) { self.cut = cut; _selected = State(initialValue: [cut.shape]) }
@@ -117,6 +117,8 @@ struct ExportSheet: View {
                             Button("Render selected formats") { job.start(cut, shapes: shapes) }
                         }
                         if !urls.isEmpty {
+                            Button("Save finished project to cloud") { cloud = true }
+                                .disabled(urls.count != shapes.count)
                             Button("Share rendered video" + (urls.count > 1 ? "s" : "")) { share = true }
                             Button(urls.allSatisfy(saved.contains) ? "Saved to Photos" : "Save rendered videos to Photos") { Task { await save() } }
                                 .disabled(saving || urls.allSatisfy(saved.contains))
@@ -126,6 +128,7 @@ struct ExportSheet: View {
                 } footer: { Text("Some social apps accept only the video. Copy your caption and hashtags to paste into the post.") }
             }.navigationTitle("Export cut").toolbar { Button("Done") { dismiss() }.disabled(job.busy || saving) }
         }.presentationDetents([.medium, .large]).interactiveDismissDisabled(job.busy || saving)
+        .sheet(isPresented: $cloud) { CloudProjectsView(cut: cut, renders: job.outputs.filter { selected.contains($0.key) }) }
         .sheet(isPresented: $share) { ShareActivity(urls: urls, copy: cut.postCopy ?? "") }
     }
     @MainActor private func save() async {

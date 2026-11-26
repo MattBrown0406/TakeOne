@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 scratch_dir="$(mktemp -d)"
 trap 'rm -rf "$scratch_dir"' EXIT
-swiftc -warnings-as-errors TakeOne/{Models,CreativeModels}.swift Checks/{TimelineChecks,CreativeChecks}.swift -o "$scratch_dir/checks"
+swiftc -warnings-as-errors TakeOne/{Models,MediaStorage,CreativeModels}.swift Checks/{TimelineChecks,CreativeChecks}.swift -o "$scratch_dir/checks"
 "$scratch_dir/checks"
 swiftc -frontend -parse TakeOne/*.swift
 swift Checks/ProjectCheck.swift

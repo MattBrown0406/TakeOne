@@ -1,0 +1,60 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+@main
+struct CloudChecks {
+    static func fail(_ text: String) -> StudioError { StudioError("Cloud regression: " + text) }
+    static func require(_ ok: Bool, _ reason: String) throws { if !ok { throw fail(reason) } }
+
+    static func main() async throws {
+        guard let key = ProcessInfo.processInfo.environment["TAKEONE_LOCAL_ANON_KEY"] else { throw fail("Missing local anon key") }
+        // This exercises real Auth, PostgREST, TUS and private Storage using only disposable local accounts.
+        let base = URL(string: "http://127.0.0.1:54321")!
+        func client() -> ProjectCloudAPI { ProjectCloudAPI(base: base, key: key) { _ in } }
+        let owner = client(), other = client()
+        let password = UUID().uuidString + "aA1!"
+        let email = "takeone-\(UUID().uuidString)@example.test"
+        guard let account = try await owner.authenticate(email: email, password: password, create: true),
+              let stranger = try await other.authenticate(email: "takeone-\(UUID().uuidString)@example.test", password: password, create: true) else {
+            throw fail("Local email confirmations should be disabled")
+        }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("test.mov"), output = folder.appendingPathComponent("result.mov")
+        let bytes = Data(repeating: 83, count: 6 * 1024 * 1024 + 19)
+        try bytes.write(to: file)
+        let digest = "32da83eb8a23002e1c72e1d1d39114103e2c9e9d51d92a02f9bc79dccf49e53b"
+        try await owner.upload(file, digest: digest)
+        try await owner.upload(file, digest: digest)
+        let segment = Segment(file: file.lastPathComponent, sourceDuration: 4, end: 4)
+        let cut = Cut(name: "Round trip", clips: [segment], shape: .horizontal, definition: .uhd)
+        let sources = [segment.file:digest]
+        let draftID = UUID()
+        let draft = CloudManifest(cut: cut, sources: sources, renders: [:])
+        try await owner.publish(draft, id: draftID)
+        try await owner.publish(draft, id: draftID)
+        try await owner.publish(CloudManifest(cut: cut, sources: sources, renders: [FrameShape.horizontal.rawValue:digest]))
+        let again = client()
+        _ = try await again.authenticate(email: email, password: password, create: false)
+        let rows = try await again.versions(offset: 0)
+        try require(rows.map(\.stage) == ["finished", "draft"], "Missing or unordered versions")
+        let result = try await again.manifest(rows[0])
+        try require(result.cut == cut && result.sources == sources && result.renders.count == 1, "Editable manifest lost data")
+        try await again.download(digest, to: output)
+        try require(try Data(contentsOf: output) == bytes, "Multi-chunk upload changed data")
+        try require(try await other.versions(offset: 0).isEmpty, "Other account can list private projects")
+
+        var req = URLRequest(url: base.appendingPathComponent("storage/v1/object/authenticated/takeone-media/" + account.user.id.uuidString.lowercased() + "/" + digest))
+        req.setValue(key, forHTTPHeaderField: "apikey")
+        req.setValue("Bearer " + stranger.access_token, forHTTPHeaderField: "Authorization")
+        let (_, denied) = try await URLSession.shared.data(for: req)
+        try require([400, 403, 404].contains((denied as? HTTPURLResponse)?.statusCode ?? 0), "Other account can download media")
+        let expired = CloudSession(user: account.user, access_token: account.access_token, refresh_token: account.refresh_token, expires_at: 0)
+        let refreshing = ProjectCloudAPI(base: base, key: key, session: expired) { _ in }
+        try require(try await refreshing.versions(offset: 0).count == 2, "Token refresh failed")
+        print("Cloud checks passed for account sign-in, token refresh, private access, versioning, deduplication, and multi-chunk media round trips.")
+    }
+}

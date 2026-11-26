@@ -40,6 +40,25 @@ enum TimelineChecks {
         precondition(FrameShape.vertical.size(.uhd) == CGSize(width: 2160, height: 3840))
         precondition(FrameShape.horizontal.size(.hd) == CGSize(width: 1920, height: 1080))
         precondition(clockText(65.5, precise: true) == "01:05.5")
+        var exact = Cut(name: "Short fragments", clips: [a], shape: .vertical, definition: .hd)
+        precondition(exact.replaceRange(in: a.id, from: 0.08, to: 9.97, with: nil))
+        near(exact.duration, 0.11)
+        near(exact.clips[0].end, 0.08); near(exact.clips[1].start, 9.97)
+        var odd = b; odd.end = 10001.0 / Double(Cut.timescale); odd.join = Join(style: .dip, seconds: 1)
+        var left = a; left.join = Join(style: .wipe, seconds: 1)
+        var rightClip = b; rightClip.id = UUID()
+        exact.clips = [left, odd, rightClip]
+        let ticks = { (time: Double) in Int((time * Double(Cut.timescale)).rounded()) }
+        precondition(ticks(exact.overlap(after: 0)) + ticks(exact.overlap(after: 1)) <= ticks(odd.duration))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for name in [String(repeating: "🎬", count: 75), String(repeating: "👩🏽‍🎨", count: 80), "文/Film:02", ""] {
+            exact.name = name
+            let file = exact.exportFileName(for: .vertical)
+            precondition(file.utf8.count <= 255 && !file.contains("/") && file.hasSuffix("-9x16.mp4"))
+            try Data().write(to: folder.appendingPathComponent(file))
+        }
         try CreativeChecks.run()
         print("Passed provider, subtitle, retake, voice, format and 1,500 generated timeline checks.")
         print("Passed timeline timing, transitions, splits, persistence, and canvas checks.")

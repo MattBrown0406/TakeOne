@@ -7,10 +7,30 @@ enum Desk: String, CaseIterable {
     }
 }
 
+@MainActor
+final class OrientationDelegate: NSObject, UIApplicationDelegate {
+    static var mask: UIInterfaceOrientationMask = .allButUpsideDown
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask { Self.mask }
+
+    static func setEditing(_ editing: Bool) {
+        mask = editing ? .portrait : .allButUpsideDown
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }),
+              let root = scene.keyWindow?.rootViewController else { return }
+        var controller: UIViewController? = root
+        while let current = controller {
+            current.setNeedsUpdateOfSupportedInterfaceOrientations()
+            controller = current.presentedViewController
+        }
+        if editing { scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) }
+    }
+}
+
 @main
 struct TakeOneApp: App {
+    @UIApplicationDelegateAdaptor(OrientationDelegate.self) private var orientation
     @StateObject private var library = Library()
-    var body: some Scene { WindowGroup { WorkspaceView().environmentObject(library).preferredColorScheme(.dark).tint(.lime) } }
+    @StateObject private var cloud = CloudLibrary()
+    var body: some Scene { WindowGroup { WorkspaceView().environmentObject(library).environmentObject(cloud).preferredColorScheme(.dark).tint(.lime) } }
 }
 
 struct WorkspaceView: View {
@@ -43,7 +63,10 @@ struct WorkspaceView: View {
                 bar { navigation }.frame(width: landscape ? 66 : nil).padding(.top, landscape ? 0 : 3)
             }
         }.background(Color.ink.ignoresSafeArea()).foregroundStyle(.white)
-            .fullScreenCover(item: $editor) { cut in EditorView(initial: cut).environmentObject(library) }
+            .fullScreenCover(item: $editor, onDismiss: {
+                OrientationDelegate.setEditing(false)
+                library.finishEditing()
+            }) { cut in EditorView(initial: cut).environmentObject(library).onAppear { OrientationDelegate.setEditing(true) } }
             .onChange(of: camera.finished?.url) { _, _ in
                 guard let take = camera.finished else { return }
                 camera.finished = nil

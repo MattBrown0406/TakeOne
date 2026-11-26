@@ -34,6 +34,8 @@ final class Camera: NSObject, @unchecked Sendable, ObservableObject, AVCaptureFi
     private var device: AVCaptureDevice?
     private var active = false
     private var pendingRecording = false
+    private var configureAfterFinish = false
+    private var stopWhenStarted = false
     private var requested: (Definition, Bool) = (.hd, true)
     private var lastFrame: Double = 0
     private var monitorGrade = Grade()
@@ -85,11 +87,13 @@ final class Camera: NSObject, @unchecked Sendable, ObservableObject, AVCaptureFi
         work.async {
             self.active = false
             if self.movie.isRecording { self.movie.stopRecording() }
+            else if self.pendingRecording { self.stopWhenStarted = true }
             else if self.session.isRunning { self.session.stopRunning() }
         }
     }
     private func configure() {
-        guard !movie.isRecording, !pendingRecording else { return }
+        guard !movie.isRecording, !pendingRecording else { configureAfterFinish = true; return }
+        configureAfterFinish = false
         publish(.loading)
         if session.isRunning { session.stopRunning() }
         session.beginConfiguration()
@@ -121,6 +125,7 @@ final class Camera: NSObject, @unchecked Sendable, ObservableObject, AVCaptureFi
             camera.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: 30)
             if camera.isFocusModeSupported(.continuousAutoFocus) { camera.focusMode = .continuousAutoFocus }
             camera.unlockForConfiguration()
+            manualFocus = false
             device = camera
             display.alwaysDiscardsLateVideoFrames = true
             display.automaticallyConfiguresOutputBufferDimensions = false
@@ -224,6 +229,7 @@ final class Camera: NSObject, @unchecked Sendable, ObservableObject, AVCaptureFi
             do {
                 let url = try Vault.newURL(ext: "mov")
                 self.takeGrade = grade; self.takeName = name
+                self.stopWhenStarted = false
                 self.pendingRecording = true
                 self.movie.startRecording(to: url, recordingDelegate: self)
             } catch { DispatchQueue.main.async { self.busy = false; self.message = error.localizedDescription } }
@@ -236,7 +242,7 @@ final class Camera: NSObject, @unchecked Sendable, ObservableObject, AVCaptureFi
     }
     func fileOutput(_ output: AVCaptureFileOutput, didStartRecordingTo url: URL, from connections: [AVCaptureConnection]) {
         DispatchQueue.main.async { self.recording = true; self.busy = false; self.began = Date() }
-        work.async { if !self.active { self.movie.stopRecording() } }
+        work.async { if !self.active || self.stopWhenStarted { self.movie.stopRecording() } }
     }
     func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo url: URL, from connections: [AVCaptureConnection], error: Error?) {
         let ns = error as NSError?
@@ -245,7 +251,7 @@ final class Camera: NSObject, @unchecked Sendable, ObservableObject, AVCaptureFi
             self.pendingRecording = false
             let take = FinishedTake(url: url, grade: self.takeGrade, name: self.takeName)
             if !self.active, self.session.isRunning { self.session.stopRunning() }
-            self.updateConnections()
+            if self.active && self.configureAfterFinish { self.configure() } else { self.updateConnections() }
             DispatchQueue.main.async {
                 self.recording = false; self.busy = false; self.began = nil
                 if success { self.finished = take }
@@ -262,7 +268,11 @@ final class MonitorView: UIView {
     private var rotation: AVCaptureDevice.RotationCoordinator?
     private var observations: [NSKeyValueObservation] = []
     func configureRotation() {
-        guard let device = camera?.monitorDevice, rotation?.device !== device else { return }
+        guard let device = camera?.monitorDevice else { return }
+        if let rotation, rotation.device === device {
+            updatePreviewAngle(rotation.videoRotationAngleForHorizonLevelPreview)
+            return
+        }
         observations.removeAll()
         let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: preview)
         rotation = coordinator
@@ -276,10 +286,14 @@ final class MonitorView: UIView {
     private func applyRotation() {
         guard let rotation else { return }
         let angle = rotation.videoRotationAngleForHorizonLevelPreview
-        if camera?.recording != true, let connection = preview.connection, connection.isVideoRotationAngleSupported(angle) {
+        updatePreviewAngle(angle)
+        camera?.align(capture: rotation.videoRotationAngleForHorizonLevelCapture, preview: angle)
+    }
+    private func updatePreviewAngle(_ angle: CGFloat) {
+        if camera?.recording != true, let connection = preview.connection,
+           connection.videoRotationAngle != angle, connection.isVideoRotationAngleSupported(angle) {
             connection.videoRotationAngle = angle
         }
-        camera?.align(capture: rotation.videoRotationAngleForHorizonLevelCapture, preview: angle)
     }
     @objc func tapped(_ tap: UITapGestureRecognizer) {
         camera?.focus(at: preview.captureDevicePointConverted(fromLayerPoint: tap.location(in: self)))
@@ -293,7 +307,7 @@ final class MonitorView: UIView {
 }
 
 struct CameraMonitor: UIViewRepresentable {
-    let camera: Camera
+    @ObservedObject var camera: Camera
     func makeUIView(context: Context) -> MonitorView {
         let view = MonitorView()
         view.camera = camera; view.preview.session = camera.session; view.preview.videoGravity = .resizeAspect

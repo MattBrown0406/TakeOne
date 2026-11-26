@@ -30,6 +30,8 @@
 	<string>Save the finished video to your Photos library.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Follow your voice in the prompter and create editable, timed subtitles from recorded speech on this device.</string>
+	<key>TakeOneSupabasePublishableKey</key>
+	<string>$(SUPABASE_PUBLISHABLE_KEY)</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

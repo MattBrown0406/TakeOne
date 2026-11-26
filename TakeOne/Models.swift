@@ -107,6 +107,7 @@ struct Segment: Identifiable, Codable, Equatable {
 }
 
 struct Cut: Identifiable, Codable, Equatable {
+    static let timescale: Int32 = 60_000
     var id = UUID()
     var name: String
     var created = Date()
@@ -117,10 +118,25 @@ struct Cut: Identifiable, Codable, Equatable {
     var music: String?
     var musicName: String?
     var musicVolume: Double = 0.25
+    func exportFileName(for shape: FrameShape) -> String {
+        let suffix = "-" + shape.rawValue.replacingOccurrences(of: ":", with: "x") + ".mp4"
+        let clean = name.components(separatedBy: CharacterSet(charactersIn: "/:\\").union(.controlCharacters))
+            .joined(separator: "-").trimmingCharacters(in: .whitespacesAndNewlines)
+        var stem = ""
+        let budget = 255 - suffix.utf8.count
+        for character in clean.prefix(75) {
+            guard stem.utf8.count + character.utf8.count <= budget else { break }
+            stem.append(character)
+        }
+        return (stem.isEmpty ? "Take" : stem) + suffix
+    }
     func overlap(after i: Int) -> Double {
         guard clips.indices.contains(i), clips.indices.contains(i + 1),
               let join = clips[i].join, join.style != .cut else { return 0 }
-        return max(0, min(join.seconds, clips[i].duration / 2, clips[i + 1].duration / 2))
+        let seconds = max(0, min(join.seconds, clips[i].duration / 2, clips[i + 1].duration / 2))
+        // Two rounded-up half durations can extend an instruction beyond its clip.
+        let scale = Double(Self.timescale)
+        return floor(seconds * scale + 1e-9) / scale
     }
     var duration: Double {
         clips.indices.reduce(0) { $0 + clips[$1].duration - overlap(after: $1) }
@@ -138,11 +154,17 @@ struct Cut: Identifiable, Codable, Equatable {
         guard let i = clips.firstIndex(where: { $0.id == id }), lower.isFinite, upper.isFinite else { return false }
         let old = clips[i]
         let a = max(old.start, lower), b = min(old.end, upper)
-        guard b - a >= 0.03 else { return false }
+        guard b > a else { return false }
         var pieces: [Segment] = []
-        if a - old.start >= 0.1 { var left = old; left.end = a; left.join = nil; pieces.append(left) }
+        // Keep every playable remainder. Reject edits that leave less than half a timeline tick.
+        let scale = Double(Self.timescale) / old.rate
+        guard ((b - a) * scale).rounded() >= 1 else { return false }
+        let leftLength = a - old.start, rightLength = old.end - b
+        guard leftLength == 0 || (leftLength * scale).rounded() >= 1,
+              rightLength == 0 || (rightLength * scale).rounded() >= 1 else { return false }
+        if leftLength > 0 { var left = old; left.end = a; left.join = nil; pieces.append(left) }
         if var insert = replacement { insert.id = UUID(); insert.join = nil; pieces.append(insert) }
-        if old.end - b >= 0.1 { var right = old; right.start = b; right.id = UUID(); pieces.append(right) }
+        if rightLength > 0 { var right = old; right.start = b; right.id = UUID(); pieces.append(right) }
         guard !pieces.isEmpty || clips.count > 1 else { return false }
         if !pieces.isEmpty { pieces[0].id = id; pieces[pieces.count - 1].join = old.join }
         clips.replaceSubrange(i...i, with: pieces)

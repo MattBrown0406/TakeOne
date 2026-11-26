@@ -1,6 +1,6 @@
 import AVFoundation
 
-func mediaTime(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 60000) }
+func mediaTime(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: Cut.timescale) }
 
 struct Timeline {
     let asset: AVMutableComposition

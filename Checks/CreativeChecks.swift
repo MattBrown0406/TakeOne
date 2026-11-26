@@ -2,12 +2,53 @@ import Foundation
 
 enum CreativeChecks {
     static func run() throws {
+        try stagedFileOwnership()
         try providers()
         try subtitlesAndRetakes()
         try legacyAndFormats()
         voiceMatching()
         randomizedTimeline()
     }
+    private static func stagedFileOwnership() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = root.appendingPathComponent("Media")
+        try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        let source = root.appendingPathComponent("original.mov")
+        try Data([1, 2, 3]).write(to: source)
+
+        var temporary: StagedMedia? = try StagedMedia(copying: source, into: directory)
+        let abandoned = temporary!.url
+        precondition(manager.fileExists(atPath: abandoned.path))
+        temporary = nil
+        precondition(!manager.fileExists(atPath: abandoned.path) && manager.fileExists(atPath: source.path))
+
+        let kept: URL
+        do {
+            let staged = try StagedMedia(copying: source, into: directory)
+            kept = staged.url; staged.keep()
+        }
+        let contents = try Data(contentsOf: kept)
+        precondition(contents == Data([1, 2, 3]))
+        let clip = Segment(file: kept.lastPathComponent, sourceDuration: 1, end: 1)
+        var other = Cut(name: "Shared", clips: [clip], shape: .vertical, definition: .hd)
+        let soundtrack = "sound.m4a"
+        try Data().write(to: directory.appendingPathComponent(soundtrack))
+        other.music = soundtrack
+        let folder = directory.appendingPathComponent("keep-folder")
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        var removed = Set([clip.file, soundtrack, "../original.mov", ".", "keep-folder", "already-absent.mov"])
+        Vault.release(&removed, usedBy: [other], in: directory)
+        precondition(removed.isEmpty && manager.fileExists(atPath: kept.path))
+        precondition(manager.fileExists(atPath: directory.appendingPathComponent(soundtrack).path))
+        removed = other.mediaFiles
+        Vault.release(&removed, usedBy: [], in: directory)
+        precondition(removed.isEmpty && !manager.fileExists(atPath: kept.path))
+        precondition(!manager.fileExists(atPath: directory.appendingPathComponent(soundtrack).path))
+        precondition(manager.fileExists(atPath: folder.path) && manager.fileExists(atPath: source.path))
+    }
+
     private static func providers() throws {
         for provider in AIProvider.allCases {
             let standIn = UUID().uuidString
@@ -122,7 +163,10 @@ enum CreativeChecks {
             }
             var cut = Cut(name: "Test", clips: clips, shape: .vertical, definition: .hd)
             for i in clips.indices {
-                precondition(cut.overlap(after: i - 1) + cut.overlap(after: i) <= clips[i].duration + 1e-9)
+                let enter = cut.overlap(after: i - 1), exit = cut.overlap(after: i)
+                precondition(enter + exit <= clips[i].duration + 1e-9)
+                let scale = Double(Cut.timescale)
+                precondition((enter * scale).rounded() + (exit * scale).rounded() <= (clips[i].duration * scale).rounded())
             }
             let i = Int(sample() * Double(clips.count)), before = cut
             let t = cut.offset(of: clips[i].id) + sample() * clips[i].duration

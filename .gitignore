@@ -9,3 +9,6 @@ xcuserdata/
 *.mobileprovision
 .env
 .env.*
+
+supabase/.temp/
+supabase/.branches/

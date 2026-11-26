@@ -111,10 +111,13 @@ struct Thumbnail: View {
             }.frame(width: geo.size.width, height: geo.size.height).clipped()
         }.task(id: "\(file)-\(time)") {
             image = nil
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: Vault.url(file)))
+            let asset = AVURLAsset(url: Vault.url(file))
+            guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+                  let range = try? await track.load(.timeRange) else { return }
+            let generator = AVAssetImageGenerator(asset: asset)
             generator.appliesPreferredTrackTransform = true
             generator.maximumSize = CGSize(width: 520, height: 520)
-            if let (cg, _) = try? await generator.image(at: mediaTime(time)), !Task.isCancelled { image = UIImage(cgImage: cg) }
+            if let (cg, _) = try? await generator.image(at: CMTimeAdd(range.start, mediaTime(time))), !Task.isCancelled { image = UIImage(cgImage: cg) }
         }
     }
 }
@@ -125,9 +128,12 @@ struct CutsView: View {
     @State private var item: PhotosPickerItem?
     @State private var importing = false
     @State private var deleting: Cut?
+    @State private var cloudBrowser = false
+    @State private var cloudCut: Cut?
     var body: some View {
         VStack(spacing: 12) {
             StudioHeader(title: "Cuts") {
+                IconControl(icon: "icloud", label: "Cloud projects") { cloudBrowser = true }
                 PhotosPicker(selection: $item, matching: .videos) {
                     Label("Import", systemImage: "plus").font(.subheadline.bold()).foregroundStyle(Color.ink)
                         .padding(.horizontal, 14).padding(.vertical, 9).background(Color.lime, in: Capsule())
@@ -157,6 +163,7 @@ struct CutsView: View {
                                 }.foregroundStyle(.white)
                                 Menu {
                                     Button("Open editor") { open(cut) }
+                                    Button("Save draft to cloud") { cloudCut = cut }
                                     Button("Duplicate edit") { var copy = cut; copy.id = UUID(); copy.name += " copy"; _ = library.save(copy) }
                                     Button("Delete", role: .destructive) { deleting = cut }
                                 } label: { Image(systemName: "ellipsis").frame(width: 38, height: 44) }.accessibilityLabel("Cut actions")
@@ -165,7 +172,9 @@ struct CutsView: View {
                     }.padding(.horizontal, 14)
                 }
             }
-        }.task(id: item) {
+        }.sheet(isPresented: $cloudBrowser) { CloudProjectsView() }
+        .sheet(item: $cloudCut) { CloudProjectsView(cut: $0) }
+        .task(id: item) {
             guard let selected = item else { return }
             importing = true
             defer { importing = false; item = nil }
@@ -173,7 +182,8 @@ struct CutsView: View {
                 guard let movie = try await selected.loadTransferable(type: ImportedMovie.self) else { throw StudioError("Could not load this video from Photos.") }
                 let (clip, shape, definition) = try await inspectMovie(movie.url)
                 let cut = Cut(name: "Untitled cut", clips: [clip], shape: shape, definition: definition)
-                if library.save(cut) { open(cut) }
+                try Task.checkCancellation()
+                if library.save(cut) { movie.staged.keep(); open(cut) }
             } catch { if !Task.isCancelled { library.error = error.localizedDescription } }
         }.alert("Delete this cut and its unused media?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
             Button("Delete", role: .destructive) { if let deleting { library.deleteCut(deleting.id) } }

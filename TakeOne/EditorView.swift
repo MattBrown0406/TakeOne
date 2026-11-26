@@ -62,7 +62,6 @@ final class Playback: ObservableObject {
 struct EditorView: View {
     @EnvironmentObject var library: Library
     @Environment(\.dismiss) var dismiss
-    @Environment(\.verticalSizeClass) var vertical
     @State private var cut: Cut
     @State private var selected: UUID
     @State private var undo: [Cut] = []
@@ -85,19 +84,13 @@ struct EditorView: View {
     private var index: Int { cut.clips.firstIndex { $0.id == selected } ?? 0 }
     private var clip: Segment { cut.clips[index] }
     private var hasNext: Bool { cut.clips.indices.contains(index + 1) }
-    private var landscape: Bool { vertical == .compact }
     var body: some View {
         VStack(spacing: 6) {
             header
-            let layout = landscape ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 8))
-            layout {
-                monitor
-                VStack(spacing: landscape ? 4 : 10) {
-                    transport
-                    timeline
-                    toolsBar
-                }.frame(maxWidth: landscape ? 380 : .infinity)
-            }
+            monitor
+            transport
+            timeline
+            toolsBar
         }.padding(.horizontal, 12).padding(.vertical, 4).background(Color.ink.ignoresSafeArea()).preferredColorScheme(.dark).tint(.lime)
             .task(id: cut) { await refresh() }
             .onDisappear { playback.pause() }
@@ -107,7 +100,7 @@ struct EditorView: View {
                     if chosen == .join {
                         seek = max(0, edited.offset(of: edited.clips[index + 1].id) - 0.55)
                     }
-                    commit(edited, seek: seek, play: chosen == .join)
+                    return commit(edited, seek: seek, play: chosen == .join)
                 }
             }
             .sheet(isPresented: $add) { AddClipSheet { segment in
@@ -115,12 +108,10 @@ struct EditorView: View {
                 var appended = segment
                 appended.id = UUID(); appended.join = nil
                 draft.clips.append(appended)
-                selected = appended.id
-                commit(draft, seek: draft.offset(of: appended.id))
+                return commit(draft, seek: draft.offset(of: appended.id), select: appended.id)
             } }
             .sheet(isPresented: $subtitles) {
                 SubtitleEditor(cut: cut, index: index, playhead: playback.time) { revised, seek in
-                    if !revised.clips.contains(where: { $0.id == selected }) { selected = revised.clips[min(index, revised.clips.count - 1)].id }
                     commit(revised, seek: seek)
                 }
             }
@@ -134,7 +125,7 @@ struct EditorView: View {
             .alert("Remove this clip?", isPresented: $deleteClip) {
                 Button("Remove", role: .destructive) {
                     var draft = cut; draft.clips.remove(at: index)
-                    selected = draft.clips[min(index, draft.clips.count - 1)].id; commit(draft)
+                    commit(draft)
                 }
                 Button("Cancel", role: .cancel) {}
             }
@@ -169,7 +160,7 @@ struct EditorView: View {
                 else { if playback.time >= cut.duration - 0.05 { playback.seek(0) }; playback.play() }
             } label: { Image(systemName: playback.playing ? "pause.fill" : "play.fill").frame(width: 32, height: 38) }
             .accessibilityLabel(playback.playing ? "Pause" : "Play").disabled(loading || previewFailed)
-            Slider(value: Binding(get: { min(playback.time, cut.duration) }, set: { playback.pause(); playback.seek($0) }), in: 0...max(0.1, cut.duration))
+            Slider(value: Binding(get: { min(playback.time, cut.duration) }, set: { playback.pause(); playback.seek($0) }), in: 0...cut.duration)
                 .accessibilityLabel("Playhead")
             VStack(alignment: .trailing, spacing: 1) {
                 Text(clockText(playback.time, precise: true)).foregroundStyle(Color.lime)
@@ -190,7 +181,7 @@ struct EditorView: View {
                     Button("Move later") { move(1) }.disabled(!hasNext)
                     Button("Duplicate clip") {
                         var draft = cut; var copy = clip; copy.id = UUID()
-                        draft.clips.insert(copy, at: index + 1); selected = copy.id; commit(draft, seek: draft.offset(of: copy.id))
+                        draft.clips.insert(copy, at: index + 1); commit(draft, seek: draft.offset(of: copy.id), select: copy.id)
                     }
                     Button("Remove clip", role: .destructive) { deleteClip = true }.disabled(cut.clips.count < 2)
                 } label: { Image(systemName: "ellipsis").frame(width: 38, height: 25) }.accessibilityLabel("Clip actions")
@@ -207,7 +198,7 @@ struct EditorView: View {
                                     Thumbnail(file: segment.file, time: segment.start)
                                     Text("\(i + 1)  ·  \(clockText(segment.duration, precise: true))").font(.caption2.monospacedDigit().bold())
                                         .padding(4).background(.black.opacity(0.65), in: Capsule()).padding(4)
-                                }.frame(width: min(145, max(82, segment.duration * 8)), height: landscape ? 48 : 68)
+                                }.frame(width: min(145, max(82, segment.duration * 8)), height: 68)
                                     .clipShape(RoundedRectangle(cornerRadius: 8)).overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(segment.id == selected ? Color.lime : Color.raised, lineWidth: 2) }
                             }.foregroundStyle(.white).id(segment.id).accessibilityLabel("Clip \(i + 1), \(clockText(segment.duration))")
                             if i < cut.clips.count - 1 {
@@ -217,7 +208,7 @@ struct EditorView: View {
                                 }.accessibilityLabel("Transition after clip \(i + 1)")
                             }
                         }
-                        Button { playback.pause(); add = true } label: { Image(systemName: "plus").frame(width: 45, height: landscape ? 48 : 68).background(Color.raised, in: RoundedRectangle(cornerRadius: 8)) }.accessibilityLabel("Add clip")
+                        Button { playback.pause(); add = true } label: { Image(systemName: "plus").frame(width: 45, height: 68).background(Color.raised, in: RoundedRectangle(cornerRadius: 8)) }.accessibilityLabel("Add clip")
                     }
                 }.scrollIndicators(.hidden).onChange(of: selected) { _, id in withAnimation { scroll.scrollTo(id, anchor: .center) } }
             }
@@ -244,18 +235,21 @@ struct EditorView: View {
     private func split() {
         var draft = cut
         guard let right = draft.split(selected, at: playback.time) else { error = "Move the playhead farther inside the selected clip. Each side needs at least 0.1 seconds of source footage and enough room for its existing transition."; return }
-        selected = right; commit(draft)
+        commit(draft, select: right)
     }
     private func move(_ offset: Int) {
         var draft = cut; draft.clips.swapAt(index, index + offset); commit(draft, seek: draft.offset(of: selected))
     }
-    private func commit(_ value: Cut, seek: Double? = nil, play: Bool = false) {
-        if value == cut { if let seek { playback.seek(seek) }; if play { playback.play() }; return }
-        guard library.save(value) else { error = library.error; return }
+    @discardableResult private func commit(_ value: Cut, seek: Double? = nil, play: Bool = false, select: UUID? = nil) -> Bool {
+        if value == cut { if let seek { playback.seek(seek) }; if play { playback.play() }; return true }
+        guard library.save(value) else { error = library.error; return false }
+        if let select { selected = select }
+        else if !value.clips.contains(where: { $0.id == selected }) { selected = value.clips[min(index, value.clips.count - 1)].id }
         desiredTime = seek ?? playback.time; autoplay = play
         playback.pause()
         undo.append(cut); if undo.count > 50 { undo.removeFirst() }; redo.removeAll()
         cut = value
+        return true
     }
     private func restore(back: Bool) {
         guard let target = back ? undo.last : redo.last, library.save(target) else { return }

@@ -72,7 +72,11 @@ struct ValueSlider: View {
     var body: some View {
         VStack(spacing: 1) {
             HStack { Text(title); Spacer(); Text(display).monospacedDigit().foregroundStyle(Color.muted) }.font(.subheadline)
-            Slider(value: $value, in: range, step: step).accessibilityLabel(title)
+            if range.upperBound > range.lowerBound {
+                Slider(value: $value, in: range, step: min(step, range.upperBound - range.lowerBound)).accessibilityLabel(title)
+            } else {
+                Slider(value: .constant(0), in: 0...1).disabled(true).accessibilityLabel(title)
+            }
         }
     }
 }

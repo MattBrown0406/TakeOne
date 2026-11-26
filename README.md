@@ -1,6 +1,6 @@
 # Take One
 
-A native iPhone teleprompter, recorder, and multi-clip video editor for iOS 17 and later. Scripts, media, and edit decisions are stored on the device. On-device speech recognition powers voice-follow and transcription. Optional OpenAI and Anthropic integrations provide writing and editing assistance.
+A native iPhone teleprompter, recorder, and multi-clip video editor for iOS 17 and later. Scripts and projects save locally. Supabase can store private versions of current projects and finished exports. On-device speech recognition powers voice-follow and transcription. Optional OpenAI and Anthropic integrations provide writing and editing assistance.
 
 ## Run on an iPhone
 
@@ -19,6 +19,8 @@ In **Studio**, turn the phone before starting a take. Tap the resolution control
 Press the red button to record. The prompter scrolls after the countdown. You can pause or rewind the script independently of recording. Stopping opens the take in the editor. The source movie retains its original image so the look, blur, crop, and text remain editable.
 
 ## Edit and export
+
+The editor opens in portrait, with the preview above the timeline. The canvas and export aspect ratios are independent of the phone orientation.
 
 - Add clips with the **+** at the end of the timeline. Choose a segment from an existing cut or import a video from Photos. Use the clip menu to reorder, duplicate, or remove it.
 - Select a clip and scrub the playhead to **Split** it. **Trim** sets in and out points and playback speed.
@@ -47,6 +49,18 @@ In the script editor, **Write** drafts or rewrites a script. Review the result b
 
 API credentials are stored in the device-only Keychain. The selected provider receives text when you request generation. Video frames and microphone audio are processed on the iPhone. Review your provider account’s retention and billing settings.
 
+## Supabase project storage
+
+Enable email/password authentication in your Supabase project. From this repository, run `supabase link --project-ref rslnwzfzokayojnzilkj` and `supabase db push` to install the migration. For local development, `supabase start` applies it to the local stack. The migration creates the private `takeone-media` bucket and the `takeone_versions` table. Set the hosted Storage file-size limit to accommodate your longest recordings within your plan allowance.
+
+On your iPhone, open **Cuts → Cloud projects** (the cloud icon). The TakeOne project URL is prefilled. You can also prefill its publishable key for distribution with the Xcode build setting `SUPABASE_PUBLISHABLE_KEY`. Otherwise enter the publishable key, then sign in or create an account. If email confirmation is enabled, confirm the email and sign in. A second iPhone can access the same versions using the same project and account.
+
+- **Current projects.** In Cuts, open a project's menu and choose **Save draft to cloud**. Each save creates a version containing the edit decisions, source clips, and soundtrack. Editing continues to autosave locally between cloud saves.
+- **Finished projects.** In Export, render the selected formats, then choose **Save finished project to cloud**. This saves the editable project and the selected MP4s together.
+- **Recovery.** In **Cloud projects**, tap a version and choose **Restore editable copy** to add it to Cuts. For a finished version, **Download and share MP4** retrieves the original renders.
+
+Cloud saves are explicit and versioned. Repeated clips reuse the same private media object within the account. A version appears after all its uploads succeed. The app checks downloaded file hashes before restoring the edit. Supabase row-level security restricts versions and media to their owner. Session credentials use the device-only Keychain.
+
 ## Verification
 
 Run the repeatable audit from the project directory.
@@ -56,6 +70,8 @@ Checks/audit.sh
 ```
 
 It exercises provider request and response contracts with synthetic credentials, subtitle timing, retakes, transcript edits, voice matching, stored projects, format-specific framing, and 1,500 generated multi-clip timelines. It checks the project and manifests. On a Mac with Xcode it also builds the Release configuration for iOS Simulator. With Gitleaks installed it scans the working tree.
+
+With a local Supabase stack running, `Checks/cloud.sh` exercises real account isolation, multi-chunk media transfers and project restores through the app’s networking code. It creates two disposable accounts in the local stack.
 
 For the media integration check, boot an iOS 17 or newer simulator in Xcode and run the following command. It generates two source movies, renders each transition, and checks exported dimensions, frame rate, duration, subtitle timing and color, and transition pixels. You can pass a simulator UDID to select a specific device.
 
