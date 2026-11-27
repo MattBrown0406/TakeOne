@@ -50,13 +50,16 @@ enum RenderChecks {
             let dimensions = try await track.load(.naturalSize)
             let rate = try await track.load(.nominalFrameRate)
             let duration = try await asset.load(.duration).seconds
-            precondition(dimensions == CGSize(width: 1080, height: 1920) && abs(rate - 30) < 0.1 && abs(duration - cut.duration) < 0.05)
+            precondition(dimensions == CGSize(width: 1080, height: 1920), "Unexpected export dimensions: \(dimensions)")
+            precondition(abs(rate - 30) < 0.1, "Unexpected export frame rate: \(rate)")
+            precondition(abs(duration - cut.duration) < 0.05, "Export duration \(duration), expected \(cut.duration)")
             let generator = AVAssetImageGenerator(asset: asset)
             generator.maximumSize = CGSize(width: 360, height: 640)
             generator.requestedTimeToleranceBefore = .zero; generator.requestedTimeToleranceAfter = .zero
             let visible = try await pixels(generator, time: 0.3)
             let hidden = try await pixels(generator, time: 0.6)
-            precondition(visible.greenPixels > 20 && hidden.greenPixels == 0, "Subtitle timing/color regression")
+            precondition(visible.greenPixels > 20, "Missing active subtitle: \(visible.greenPixels) green pixels")
+            precondition(hidden.greenPixels == 0, "Subtitle continued past the cue: \(hidden.greenPixels) green pixels")
             if style == .cut {
                 let still = try await pixels(generator, time: 0.1), movie = try await pixels(generator, time: 0.7)
                 precondition(still.left.0 > 180 && still.left.1 > 180 && still.left.2 < 65)
@@ -101,10 +104,13 @@ enum RenderChecks {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let sound = directory.appendingPathComponent("tone.caf")
+        let sound = directory.appendingPathComponent("tone.m4a")
         let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
         do {
-            let file = try AVAudioFile(forWriting: sound, settings: format.settings)
+            let file = try AVAudioFile(forWriting: sound, settings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: format.sampleRate,
+                AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 96_000
+            ])
             let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 52_920)!
             buffer.frameLength = buffer.frameCapacity
             for i in 0..<Int(buffer.frameLength) { buffer.floatChannelData![0][i] = 0.15 * Float(sin(Double(i) * 0.06)) }
@@ -112,10 +118,15 @@ enum RenderChecks {
         }
         let combined = AVMutableComposition()
         for (type, url) in [(AVMediaType.audio, sound), (.video, movie)] {
-            let src = try await AVURLAsset(url: url).loadTracks(withMediaType: type).first!
+            let sourceAsset = AVURLAsset(url: url)
+            guard let src = try await sourceAsset.loadTracks(withMediaType: type).first else {
+                throw StudioError("Missing fixture track in " + url.lastPathComponent)
+            }
             let range = try await src.load(.timeRange)
             let dest = combined.addMutableTrack(withMediaType: type, preferredTrackID: kCMPersistentTrackID_Invalid)!
-            try dest.insertTimeRange(range, of: src, at: .zero)
+            try withExtendedLifetime(sourceAsset) {
+                try dest.insertTimeRange(range, of: src, at: .zero)
+            }
         }
         let result = directory.appendingPathComponent("combined.mov")
         let exporter = AVAssetExportSession(asset: combined, presetName: AVAssetExportPresetPassthrough)!

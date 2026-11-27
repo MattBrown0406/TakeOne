@@ -118,15 +118,20 @@ struct Timeline {
             previous = layer
         }
         if cut.endCardDuration > 0, let brand = cut.brand, var layer = previous, let clip = cut.clips.last {
-            // A real source frame keeps the custom compositor scheduled through the silent card.
+            // Export needs source samples through the end of the silent card.
             let asset = AVURLAsset(url: Vault.url(clip.file))
             guard let source = try await asset.loadTracks(withMediaType: .video).first else { throw StudioError("End card source is unavailable.") }
             let range = try await source.load(.timeRange)
-            let frame = CMTimeMinimum(range.duration, video.frameDuration)
+            guard range.duration > .zero else { throw StudioError("End card source is empty.") }
             let lane = pictures[(cut.clips.count - 1) % 2]
-            try lane.insertTimeRange(CMTimeRange(start: range.start, duration: frame), of: source, at: cursor)
             let duration = mediaTime(cut.endCardDuration)
-            lane.scaleTimeRange(CMTimeRange(start: cursor, duration: frame), toDuration: duration)
+            let end = CMTimeAdd(cursor, duration)
+            var at = cursor
+            while at < end {
+                let length = CMTimeMinimum(range.duration, CMTimeSubtract(end, at))
+                try lane.insertTimeRange(CMTimeRange(start: range.start, duration: length), of: source, at: at)
+                at = CMTimeAdd(at, length)
+            }
             var card = CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: video.renderSize))
             let style = SubtitleStyle(font: brand.font, rgb: brand.rgb, scale: 1.4, baseline: 0.46)
             if let text = FrameLayer.caption(brand.endCard, size: video.renderSize, styling: style) { card = text.composited(over: card) }
