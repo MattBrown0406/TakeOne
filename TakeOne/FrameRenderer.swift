@@ -50,8 +50,7 @@ final class FrameRenderer {
 }
 
 struct RollFrame {
-    let start: Double
-    let end: Double
+    let range: CMTimeRange
     let still: URL?
     let transform: CGAffineTransform
 }
@@ -209,7 +208,7 @@ final class MontageCompositor: NSObject, AVVideoCompositing {
                     guard let buffer = request.sourceFrame(byTrackID: layer.track) else { return nil }
                     if let card = layer.card { return card }
                     let time = layer.sourceTime(request.compositionTime.seconds)
-                    let roll = layer.rolls.first { time >= $0.start && time < $0.end }
+                    let roll = layer.rolls.first { CMTimeRangeContainsTime($0.range, time: request.compositionTime) }
                     let flip = CGAffineTransform(scaleX: 1, y: -1)
                     let transform = roll?.transform ?? layer.transform
                     let source: CIImage

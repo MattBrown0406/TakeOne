@@ -1,18 +1,5 @@
 import SwiftUI
 
-private struct TakeRange: Identifiable {
-    let id: Int
-    let source: Segment
-    let name: String
-    var from: Double
-    var to: Double
-    var excerpt: Segment {
-        var clip = source
-        clip.id = UUID(); clip.start = from; clip.end = to; clip.join = nil
-        return clip
-    }
-}
-
 struct TakeComparison: View {
     let script: Script
     @EnvironmentObject private var library: Library
@@ -27,14 +14,7 @@ struct TakeComparison: View {
     @State private var job: Task<Void, Never>?
     private var lines: [String] { TakeLines.sentences(script.body) }
     private var takes: [TakeRange] {
-        var seen = Set<String>(), result = [TakeRange]()
-        for cut in library.catalog.cuts.reversed() where cut.recordedScript?.id == script.id {
-            let originals = cut.takeSource.map { [$0] } ?? cut.clips
-            for clip in originals where seen.insert(clip.file).inserted {
-                result.append(TakeRange(id: result.count, source: clip, name: "Take \(result.count + 1) · \(cut.name)", from: clip.start, to: clip.end))
-            }
-        }
-        return result
+        TakeRange.recordings(for: script, in: library.catalog.cuts)
     }
     var body: some View {
         NavigationStack {
@@ -75,14 +55,14 @@ struct TakeComparison: View {
                     Section {
                         Button("Preview assembled cut (\(choices.count)/\(lines.count) lines)") {
                             let clips = lines.indices.compactMap { choices[$0]?.excerpt }
-                            if let first = clips.first { preview = assembled(clips, source: first.file) }
+                            preview = choices[0]?.assemble(clips, named: script.displayTitle + " · selects")
                         }.disabled(lines.isEmpty || choices.count != lines.count)
                     }
                 }
             }.navigationTitle("Compare takes").toolbar { Button("Close") { dismiss() } }
         }.onDisappear { job?.cancel() }
         .sheet(item: $edit) { item in
-            TakeRangeEditor(item: item, phrase: lines[line], makeCut: { assembled([$0], source: $0.file) }) { choice in
+            TakeRangeEditor(item: item, phrase: lines[line], makeCut: { item.assemble([$0], named: script.displayTitle + " · selects") }) { choice in
                 choices[line] = choice; edit = nil
             }
         }
@@ -94,10 +74,6 @@ struct TakeComparison: View {
         }
     }
 
-    private func assembled(_ clips: [Segment], source: String) -> Cut {
-        let cut = library.catalog.cuts.first { $0.takeSource?.file == source || $0.clips.contains { $0.file == source } }
-        return Cut(name: script.displayTitle + " · selects", clips: clips, shape: cut?.shape ?? .vertical, definition: cut?.definition ?? .hd)
-    }
     private func index() {
         let all = takes, sentences = lines
         indexing = true

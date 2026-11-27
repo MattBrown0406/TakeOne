@@ -3,12 +3,49 @@ import Foundation
 enum CreativeChecks {
     static func run() throws {
         try production()
+        try comparisonAndGenerationRecovery()
         try stagedFileOwnership()
         try providers()
         try subtitlesAndRetakes()
         try legacyAndFormats()
         voiceMatching()
         randomizedTimeline()
+    }
+    private static func comparisonAndGenerationRecovery() throws {
+        let script = Script(title: "Intro", body: "First. Last.")
+        var head = Segment(file: "speech.mov", sourceDuration: 12, start: 1, end: 4)
+        head.rate = 2
+        var tail = head
+        tail.id = UUID(); tail.start = 8; tail.end = 11
+        let linked = Cut(name: "Linked", clips: [head, tail], shape: .horizontal, definition: .uhd, recordedScript: script)
+        let unrelated = Cut(name: "Other", clips: [head], shape: .square, definition: .hd)
+        let takes = TakeRange.recordings(for: script, in: [unrelated, linked])
+        precondition(takes.count == 1 && takes[0].from == 0 && takes[0].to == 12 && takes[0].source.rate == 1)
+        let select = takes[0].assemble([takes[0].excerpt], named: "Select")
+        precondition(select.shape == .horizontal && select.definition == .uhd)
+        var recorded = linked
+        recorded.takeSource = tail; recorded.shape = .vertical
+        let original = TakeRange.recordings(for: script, in: [recorded, linked])
+        precondition(original.count == 1 && original[0].source == tail && original[0].shape == .vertical)
+
+        let suite = UUID().uuidString, key = "phrase"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func receipt(_ id: String) -> PendingRoll {
+            let url = URL(string: "https://queue.fal.run/jobs/" + id)!
+            return PendingRoll(job: FalJob(status_url: url, response_url: url, cancel_url: url), kind: .video, prompt: "Ocean")
+        }
+        let first = receipt("first"), replacement = receipt("replacement")
+        try first.store(key, in: defaults)
+        let resumed = try PendingRoll.read(key, from: defaults)
+        precondition(resumed?.job == first.job && resumed?.kind == .video && resumed?.prompt == "Ocean")
+        try replacement.store(key, in: defaults)
+        PendingRoll.clear(key, matching: first.job, in: defaults)
+        let retained = try PendingRoll.read(key, from: defaults)
+        precondition(retained?.job == replacement.job)
+        PendingRoll.clear(key, matching: replacement.job, in: defaults)
+        let committed = try PendingRoll.read(key, from: defaults)
+        precondition(committed == nil)
     }
     private static func production() throws {
         let lines = TakeLines.sentences("First take!\nAgain now.\nAgain now.")

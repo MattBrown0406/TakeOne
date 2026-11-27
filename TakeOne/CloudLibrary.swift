@@ -78,11 +78,8 @@ final class CloudLibrary: ObservableObject {
     }
 
     func list(more: Bool = false) async throws {
-        let page = try await connection().versions(offset: more ? versions.count : 0)
-        if more {
-            let seen = Set(versions.map(\.id))
-            versions += page.filter { !seen.contains($0.id) }
-        } else { versions = page }
+        let page = try await connection().versions(after: more ? versions.last : nil)
+        if more { versions += page } else { versions = page }
         hasMore = page.count == 30
     }
 
@@ -123,7 +120,7 @@ final class CloudLibrary: ObservableObject {
         }
         try cut.restoreMediaNames(names)
         cut.id = UUID()
-        guard library.save(cut) else { throw StudioError(library.error ?? "The restored project could not be saved.") }
+        guard library.save(cut, restoringScript: true) else { throw StudioError(library.error ?? "The restored project could not be saved.") }
         newFiles.removeAll()
         message = "Restored an editable copy to Cuts."
     }

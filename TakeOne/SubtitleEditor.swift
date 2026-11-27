@@ -13,7 +13,7 @@ struct SubtitleEditor: View {
     @State private var time: Double
     @State private var cue: Subtitle?
     @State private var rollCue: Subtitle?
-    @State private var rollMedia: [StagedMedia] = []
+    @State private var rollMedia: [(media: StagedMedia, didSave: () -> Void)] = []
     @State private var retake: Subtitle?
     @State private var review: Cut?
     @State private var finishedRetake: (Subtitle, URL)?
@@ -123,12 +123,12 @@ struct SubtitleEditor: View {
         }.onDisappear { job?.cancel() }
         .confirmationDialog("Replace this clip’s visible subtitles with a new transcript?", isPresented: $confirm) { Button("Transcribe again") { transcribe() } }
         .sheet(item: $rollCue) { line in
-            CutawayStudio(cutID: original.id, clipID: clip.id, cue: line, shape: original.shape) { staged, kind in
+            CutawayStudio(cutID: original.id, clipID: clip.id, cue: line, shape: original.shape) { staged, kind, didSave in
                 let start = max(clip.start, line.start), end = min(clip.end, line.end)
                 var rolls = (clip.cutaways ?? []).filter { $0.end <= start || $0.start >= end }
                 rolls.append(Cutaway(file: staged.url.lastPathComponent, kind: kind, start: start, end: end))
                 clip.cutaways = rolls
-                rollMedia.append(staged)
+                rollMedia.append((staged, didSave))
                 message = "B-roll added. Tap Apply to save and preview."
             }
         }
@@ -155,7 +155,11 @@ struct SubtitleEditor: View {
         }
     }
     private func keepRolls(in cut: Cut) {
-        for staged in rollMedia where cut.mediaFiles.contains(staged.url.lastPathComponent) { staged.keep() }
+        let retained = cut.mediaFiles
+        for (media, didSave) in rollMedia where retained.contains(media.url.lastPathComponent) {
+            media.keep()
+            didSave()
+        }
     }
     private func discardStagedFile() {
         if let stagedFile { try? FileManager.default.removeItem(at: stagedFile); self.stagedFile = nil }

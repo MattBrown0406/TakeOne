@@ -42,13 +42,13 @@ struct CloudChecks {
         try await owner.publish(CloudManifest(cut: cut, sources: sources, renders: [FrameShape.horizontal.rawValue:digest]))
         let again = client()
         _ = try await again.authenticate(email: email, password: password, create: false)
-        let rows = try await again.versions(offset: 0)
+        let rows = try await again.versions()
         try require(rows.map(\.stage) == ["finished", "draft"], "Missing or unordered versions")
         let result = try await again.manifest(rows[0])
         try require(result.cut == cut && result.sources == sources && result.renders.count == 1, "Editable manifest lost data")
         try await again.download(digest, to: output)
         try require(try Data(contentsOf: output) == bytes, "Multi-chunk upload changed data")
-        try require(try await other.versions(offset: 0).isEmpty, "Other account can list private projects")
+        try require(try await other.versions().isEmpty, "Other account can list private projects")
 
         var req = URLRequest(url: base.appendingPathComponent("storage/v1/object/authenticated/takeone-media/" + account.user.id.uuidString.lowercased() + "/" + digest))
         req.setValue(key, forHTTPHeaderField: "apikey")
@@ -57,7 +57,15 @@ struct CloudChecks {
         try require([400, 403, 404].contains((denied as? HTTPURLResponse)?.statusCode ?? 0), "Other account can download media")
         let expired = CloudSession(user: account.user, access_token: account.access_token, refresh_token: account.refresh_token, expires_at: 0)
         let refreshing = ProjectCloudAPI(base: base, key: key, session: expired) { _ in }
-        try require(try await refreshing.versions(offset: 0).count == 2, "Token refresh failed")
+        try require(try await refreshing.versions().count == 2, "Token refresh failed")
+        for _ in 0..<30 { try await again.publish(draft) }
+        let firstPage = try await again.versions()
+        try require(firstPage.count == 30, "Unexpected page size")
+        try await refreshing.publish(draft)
+        let remainder = try await again.versions(after: firstPage.last)
+        try require(remainder.map(\.id) == rows.map(\.id), "A concurrent backup shifted the page boundary")
+        let end = try await again.versions(after: remainder.last)
+        try require(end.isEmpty, "Pagination repeated the last version")
         print("Cloud checks passed for account sign-in, token refresh, private access, versioning, deduplication, and multi-chunk media round trips.")
     }
 }

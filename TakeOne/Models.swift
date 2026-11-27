@@ -334,3 +334,44 @@ enum TakeLines {
         }
     }
 }
+
+struct TakeRange: Identifiable {
+    var id: String { source.file }
+    let shape: FrameShape
+    let definition: Definition
+    let source: Segment
+    let name: String
+    var from: Double
+    var to: Double
+    var excerpt: Segment {
+        var clip = source
+        clip.id = UUID(); clip.start = from; clip.end = to; clip.join = nil
+        return clip
+    }
+    func assemble(_ clips: [Segment], named name: String) -> Cut {
+        Cut(name: name, clips: clips, shape: shape, definition: definition)
+    }
+
+    static func recordings(for script: Script, in cuts: [Cut]) -> [TakeRange] {
+        let linked = cuts.reversed().filter { $0.recordedScript?.id == script.id }
+        let recordedFiles = Set(linked.compactMap { $0.takeSource?.file })
+        var seen = Set<String>()
+        var result = [TakeRange]()
+        for cut in linked {
+            let originals: [Segment]
+            if let recorded = cut.takeSource {
+                originals = [recorded]
+            } else {
+                // A manually linked edit can contain several trimmed pieces of one recording.
+                originals = cut.clips.filter { !recordedFiles.contains($0.file) }.map {
+                    Segment(file: $0.file, sourceDuration: $0.sourceDuration, end: $0.sourceDuration, grade: $0.grade)
+                }
+            }
+            for clip in originals where seen.insert(clip.file).inserted {
+                result.append(TakeRange(shape: cut.shape, definition: cut.definition, source: clip,
+                                        name: "Take \(result.count + 1) · \(cut.name)", from: clip.start, to: clip.end))
+            }
+        }
+        return result
+    }
+}

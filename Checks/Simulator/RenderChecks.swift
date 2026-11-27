@@ -5,6 +5,7 @@ import UIKit
 @main
 enum RenderChecks {
     static func main() async throws {
+        try await MainActor.run { try restoredScripts() }
         let first = try Vault.newURL(ext: "mov")
         let second = try Vault.newURL(ext: "mov")
         defer { for file in [first, second] { try? FileManager.default.removeItem(at: file) } }
@@ -23,7 +24,7 @@ enum RenderChecks {
             var cut = Cut(name: "Rendering test", clips: [a, b], shape: .vertical, definition: .hd)
             if style == .cut {
                 cut.clips[0].cutaways = [
-                    Cutaway(file: still.lastPathComponent, kind: .image, start: 0.03, end: 0.17),
+                    Cutaway(file: still.lastPathComponent, kind: .image, start: 0.100001, end: 0.166668),
                     Cutaway(file: b.file, kind: .video, start: 0.65, end: 0.85)
                 ]
                 var brand = BrandKit()
@@ -60,6 +61,8 @@ enum RenderChecks {
                 let still = try await pixels(generator, time: 0.1), movie = try await pixels(generator, time: 0.7)
                 precondition(still.left.0 > 180 && still.left.1 > 180 && still.left.2 < 65)
                 precondition(movie.left.0 < 65 && movie.left.2 > 180 && movie.logoOnRight > 20)
+                let afterStill = try await pixels(generator, time: 1.0 / 6)
+                precondition(afterStill.left.0 > 180 && afterStill.left.1 < 65, "Still continued past the composition edit")
                 let card = try await pixels(generator, time: cut.duration - 1)
                 precondition(card.left.0 < 65 && card.left.2 < 65 && card.greenPixels > 20 && card.logoOnRight > 20)
             }
@@ -72,6 +75,22 @@ enum RenderChecks {
             }
             print("Passed real MP4 export, subtitle pixels and " + style.rawValue)
         }
+    }
+
+    @MainActor private static func restoredScripts() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let library = Library(file: file)
+        let active = library.catalog.selected
+        var script = Script(title: "Recording script", body: "Original line.")
+        let cut = Cut(name: "Backup", clips: [], shape: .vertical, definition: .hd, recordedScript: script)
+        precondition(library.save(cut, restoringScript: true))
+        precondition(Library(file: file).catalog.scripts.contains(script))
+        script.body = "Local revision."
+        precondition(library.saveScript(script, select: false))
+        precondition(library.save(cut, restoringScript: true))
+        let restored = Library(file: file).catalog
+        precondition(restored.scripts.filter { $0.id == script.id } == [script] && restored.selected == active)
     }
 
     private static func swatch(_ color: UIColor) throws -> Data {

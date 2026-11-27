@@ -39,10 +39,11 @@ final class Library: ObservableObject {
     }
     @Published private(set) var catalog: Catalog
     @Published var error: String?
-    private let file = Vault.root.appendingPathComponent("Library.json")
+    private let file: URL
     private var writable = true
     private var retiredFiles = Set<String>()
-    init() {
+    init(file: URL = Vault.root.appendingPathComponent("Library.json")) {
+        self.file = file
         let intro = Script(title: "My first take", body: "Every good story starts with a first take.\n\nLook into the lens, take a breath, and speak like you’re talking to a friend.\n\nThis is your space to make something worth sharing.")
         catalog = Catalog(scripts: [intro], selected: intro.id, cuts: [])
         do {
@@ -83,9 +84,12 @@ final class Library: ObservableObject {
         }
     }
     func deleteScript(_ id: UUID) { change { c in c.scripts.removeAll { $0.id == id }; if c.selected == id { c.selected = nil } } }
-    @discardableResult func save(_ cut: Cut) -> Bool {
+    @discardableResult func save(_ cut: Cut, restoringScript: Bool = false) -> Bool {
         let previous = catalog.cuts.first { $0.id == cut.id }
         let saved = change { c in
+            if restoringScript, let script = cut.recordedScript, !c.scripts.contains(where: { $0.id == script.id }) {
+                c.scripts.insert(script, at: 0)
+            }
             if let i = c.cuts.firstIndex(where: { $0.id == cut.id }) { c.cuts[i] = cut }
             else { c.cuts.insert(cut, at: 0) }
         }

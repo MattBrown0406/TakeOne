@@ -175,3 +175,28 @@ enum RollRequest {
         return request
     }
 }
+
+struct FalJob: Codable, Equatable {
+    let status_url: URL
+    let response_url: URL
+    let cancel_url: URL
+}
+
+struct PendingRoll: Codable {
+    let job: FalJob
+    let kind: RollKind
+    let prompt: String
+
+    static func read(_ key: String, from defaults: UserDefaults = .standard) throws -> PendingRoll? {
+        try defaults.data(forKey: key).map { try JSONDecoder().decode(Self.self, from: $0) }
+    }
+
+    func store(_ key: String, in defaults: UserDefaults = .standard) throws {
+        defaults.set(try JSONEncoder().encode(self), forKey: key)
+    }
+
+    static func clear(_ key: String, matching job: FalJob, in defaults: UserDefaults = .standard) {
+        guard let saved = try? read(key, from: defaults), saved.job == job else { return }
+        defaults.removeObject(forKey: key)
+    }
+}

@@ -94,7 +94,11 @@ actor ProjectCloudAPI {
 
     private func request(_ path: String, _ method: String, query: [URLQueryItem] = []) -> URLRequest {
         var parts = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
-        if !query.isEmpty { parts.queryItems = query }
+        if !query.isEmpty {
+            parts.queryItems = query
+            // PostgREST decodes a literal plus as a space in timestamp offsets.
+            parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
         var req = URLRequest(url: parts.url!)
         req.httpMethod = method
         req.setValue(key, forHTTPHeaderField: "apikey")
@@ -143,8 +147,11 @@ actor ProjectCloudAPI {
         return result
     }
 
-    func versions(offset: Int) async throws -> [CloudVersion] {
-        let filters = ["select":"id,name,stage,created_at", "order":"created_at.desc,id.desc", "limit":"30", "offset":String(offset)]
+    func versions(after cursor: CloudVersion? = nil) async throws -> [CloudVersion] {
+        var filters = ["select":"id,name,stage,created_at", "order":"created_at.desc,id.desc", "limit":"30"]
+        if let cursor {
+            filters["or"] = "(created_at.lt.\(cursor.created_at),and(created_at.eq.\(cursor.created_at),id.lt.\(cursor.id.uuidString)))"
+        }
         let req = request("rest/v1/takeone_versions", "GET", query: filters.map { .init(name: $0.key, value: $0.value) })
         let (data, response) = try await network.data(for: authorized(req))
         _ = try validated(response, data: data)

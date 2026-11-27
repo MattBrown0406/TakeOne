@@ -11,12 +11,6 @@ private struct ImportedStill: Transferable {
     }
 }
 
-struct FalJob: Codable {
-    let status_url: URL
-    let response_url: URL
-    let cancel_url: URL
-}
-
 enum RollGenerator {
     private static let network = URLSession(configuration: .ephemeral, delegate: FixedHost(), delegateQueue: nil)
 
@@ -79,17 +73,11 @@ enum RollGenerator {
     }
 }
 
-private struct PendingRoll: Codable {
-    let job: FalJob
-    let kind: RollKind
-    let prompt: String
-}
-
 struct CutawayStudio: View {
     private let pendingKey: String
     let cue: Subtitle
     let shape: FrameShape
-    let attach: (StagedMedia, RollKind) -> Void
+    let attach: (StagedMedia, RollKind, @escaping () -> Void) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var item: PhotosPickerItem?
     @State private var files = false
@@ -99,6 +87,7 @@ struct CutawayStudio: View {
     @State private var prompt: String
     @State private var key = ""
     @State private var job: FalJob?
+    @State private var cancelling = false
     @State private var busy = false
     @State private var status = ""
     @State private var candidate: StagedMedia?
@@ -106,7 +95,7 @@ struct CutawayStudio: View {
     @State private var still: UIImage?
     @State private var player: AVPlayer?
     @State private var task: Task<Void, Never>?
-    init(cutID: UUID, clipID: UUID, cue: Subtitle, shape: FrameShape, attach: @escaping (StagedMedia, RollKind) -> Void) {
+    init(cutID: UUID, clipID: UUID, cue: Subtitle, shape: FrameShape, attach: @escaping (StagedMedia, RollKind, @escaping () -> Void) -> Void) {
         pendingKey = "fal.roll." + [cutID, clipID, cue.id].map(\.uuidString).joined(separator: ".")
         self.cue = cue; self.shape = shape; self.attach = attach; _prompt = State(initialValue: cue.text)
     }
@@ -123,47 +112,55 @@ struct CutawayStudio: View {
                     Picker("Generate", selection: $kind) { Text("Image").tag(RollKind.image); Text("5-second video").tag(RollKind.video) }
                     TextField("Describe the shot", text: $prompt, axis: .vertical).lineLimit(2...5)
                     if kind == .image { Picker("Provider", selection: $useOpenAI) { Text("fal").tag(false); Text("OpenAI").tag(true) } }
-                    if !openAI { SecureField("fal API key", text: $key).textInputAutocapitalization(.never).autocorrectionDisabled() }
-                    if !openAI && !key.isEmpty {
-                        Button("Remove saved fal key") {
-                            do { try DeviceSecret.remove("fal", service: "TakeOne.MediaAI"); key = "" }
-                            catch { status = error.localizedDescription }
-                        }
-                    }
                     if job == nil {
                         Button(openAI ? "Generate with OpenAI" : "Generate with fal") { generate() }.disabled((!openAI && key.isEmpty) || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || prompt.count > 1500)
                     }
                 } header: { Text("AI B-roll") } footer: { Text(openAI ? "Uses the OpenAI key in your AI settings. The shot description is sent to OpenAI and billed to your account." : "Generation sends the shot description to fal and uses your fal account credits. Your key is stored in the device Keychain.") }
                 .disabled(busy || job != nil)
-                if let job {
-                    if !busy { Button("Check existing job") { generate() } }
-                    Button("Cancel generation", role: .destructive) {
-                        task?.cancel()
-                        task = Task {
-                            do { try await RollGenerator.cancel(job, key: key); clearJob(); status = "Cancellation requested." }
-                            catch { status = error.localizedDescription }
+                if !openAI {
+                    Section("fal account") {
+                        SecureField("fal API key", text: $key).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        if !key.isEmpty {
+                            Button("Remove saved fal key") {
+                                do { try DeviceSecret.remove("fal", service: "TakeOne.MediaAI"); key = "" }
+                                catch { status = error.localizedDescription }
+                            }
                         }
-                    }
-                    if !busy { Button("Forget job on this phone") { clearJob() } }
+                    }.disabled(busy || cancelling)
                 }
-                if busy { ProgressView() }
+                if let job {
+                    if candidate == nil {
+                        if !busy { Button("Check existing job") { generate() }.disabled(key.isEmpty || cancelling) }
+                        Button("Cancel generation", role: .destructive) { cancel(job) }.disabled(cancelling || key.isEmpty)
+                    }
+                    if !busy {
+                        Button("Forget job on this phone") { discardPreview(); clearJob(job) }.disabled(cancelling)
+                    }
+                }
+                if busy || cancelling { ProgressView() }
                 if !status.isEmpty { Text(status) }
                 if let candidate {
                     Section("Preview") {
                         if let player { VideoPlayer(player: player).frame(height: 180) }
                         else if let still { Image(uiImage: still).resizable().scaledToFit().frame(maxHeight: 180) }
-                        Button("Use for this phrase") { player?.pause(); attach(candidate, candidateKind); dismiss() }.disabled(busy)
+                        Button("Use for this phrase") {
+                            let receipt = job, storageKey = pendingKey
+                            player?.pause()
+                            attach(candidate, candidateKind) {
+                                if let receipt { PendingRoll.clear(storageKey, matching: receipt) }
+                            }
+                            dismiss()
+                        }.disabled(busy || cancelling)
                     }
                 }
             }.navigationTitle("B-roll").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Close") { dismiss() }.disabled(busy && job == nil) }
-        }.interactiveDismissDisabled(busy && job == nil)
+            .toolbar { Button("Close") { dismiss() }.disabled(cancelling || (busy && job == nil)) }
+        }.interactiveDismissDisabled(cancelling || (busy && job == nil))
         .onAppear {
             do {
                 key = try DeviceSecret.read("fal", service: "TakeOne.MediaAI") ?? ""
                 useOpenAI = (try Credentials.read(.openAI)) != nil
-                if let data = UserDefaults.standard.data(forKey: pendingKey) {
-                    let pending = try JSONDecoder().decode(PendingRoll.self, from: data)
+                if let pending = try PendingRoll.read(pendingKey) {
                     useOpenAI = false; job = pending.job; kind = pending.kind; prompt = pending.prompt
                     status = "A generation job is saved for this phrase."
                 }
@@ -191,16 +188,37 @@ struct CutawayStudio: View {
     }
 
     private func run(_ action: @escaping @MainActor () async throws -> Void) {
-        guard !busy else { return }
+        guard !busy, !cancelling else { return }
         busy = true; status = ""
         task = Task { @MainActor in
             defer { busy = false }
             do { try await action() } catch { if !Task.isCancelled { status = error.localizedDescription } }
         }
     }
-    private func clearJob() { job = nil; UserDefaults.standard.removeObject(forKey: pendingKey) }
+    private func discardPreview() {
+        player?.pause(); player = nil; still = nil; candidate = nil
+    }
+    private func clearJob(_ receipt: FalJob) {
+        PendingRoll.clear(pendingKey, matching: receipt)
+        job = nil
+    }
+    private func cancel(_ receipt: FalJob) {
+        guard !cancelling else { return }
+        cancelling = true
+        let polling = task
+        polling?.cancel()
+        task = Task { @MainActor in
+            defer { cancelling = false }
+            await polling?.value
+            do {
+                try await RollGenerator.cancel(receipt, key: key)
+                discardPreview(); clearJob(receipt); status = "Cancellation requested."
+            } catch { status = error.localizedDescription }
+        }
+    }
     private func generate() {
         run {
+            discardPreview()
             if openAI {
                 status = "Creating your image…"
                 let media = try await RollGenerator.openAIImage(prompt: prompt, shape: shape)
@@ -211,21 +229,23 @@ struct CutawayStudio: View {
             if let job { pending = job } else {
                 pending = try await RollGenerator.submit(kind: kind, prompt: prompt, shape: shape, key: key)
                 let saved = PendingRoll(job: pending, kind: kind, prompt: prompt)
-                UserDefaults.standard.set(try JSONEncoder().encode(saved), forKey: pendingKey)
+                try saved.store(pendingKey)
                 job = pending
             }
             status = "Waiting for your shot…"
             let media = try await RollGenerator.result(pending, kind: kind, key: key)
             try await preview(media)
-            clearJob(); status = ""
+            status = ""
         }
     }
     private func preview(_ media: StagedMedia) async throws {
+        try Task.checkCancellation()
         if let source = CGImageSourceCreateWithURL(media.url as CFURL, nil),
            let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 800] as CFDictionary) {
             player?.pause(); player = nil; still = UIImage(cgImage: cg); candidateKind = .image
         } else {
             _ = try await inspectMovie(media.url)
+            try Task.checkCancellation()
             let next = AVPlayer(url: media.url); next.isMuted = true
             player?.pause(); player = next; still = nil; candidateKind = .video
         }

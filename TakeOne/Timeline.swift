@@ -79,6 +79,10 @@ struct Timeline {
             for roll in clip.cutaways ?? [] {
                 let start = max(clip.start, roll.start), stop = min(clip.end, roll.end)
                 guard stop > start else { continue }
+                let at = CMTimeAdd(cursor, mediaTime((start - clip.start) / clip.rate))
+                let until = CMTimeAdd(cursor, mediaTime((stop - clip.start) / clip.rate))
+                let slice = CMTimeRange(start: at, end: until)
+                guard slice.duration > .zero else { continue }
                 switch roll.kind {
                 case .image:
                     let file = Vault.url(roll.file)
@@ -86,7 +90,7 @@ struct Timeline {
                         guard let source = CGImageSourceCreateWithURL(file as CFURL, nil), CGImageSourceGetCount(source) > 0
                         else { throw StudioError("A B-roll image is unavailable.") }
                     }
-                    layer.rolls.append(RollFrame(start: start, end: stop, still: file, transform: .identity))
+                    layer.rolls.append(RollFrame(range: slice, still: file, transform: .identity))
                 case .video:
                     let asset = AVURLAsset(url: Vault.url(roll.file))
                     guard let source = try await asset.loadTracks(withMediaType: .video).first else { throw StudioError("A B-roll video is unavailable.") }
@@ -95,14 +99,11 @@ struct Timeline {
                     let sourceAt = CMTimeAdd(available.start, mediaTime((start - roll.start) * factor))
                     let sourceEnd = CMTimeMinimum(available.end, CMTimeAdd(available.start, mediaTime((stop - roll.start) * factor)))
                     let sourceSlice = CMTimeRange(start: sourceAt, end: sourceEnd)
-                    let at = CMTimeAdd(cursor, mediaTime((start - clip.start) / clip.rate))
-                    let until = CMTimeAdd(cursor, mediaTime((stop - clip.start) / clip.rate))
-                    let slice = CMTimeRange(start: at, end: until)
-                    guard slice.duration > .zero, sourceSlice.duration > .zero else { continue }
+                    guard sourceSlice.duration > .zero else { continue }
                     pictures[lane].removeTimeRange(slice)
                     try pictures[lane].insertTimeRange(sourceSlice, of: source, at: at)
                     pictures[lane].scaleTimeRange(CMTimeRange(start: at, duration: sourceSlice.duration), toDuration: slice.duration)
-                    layer.rolls.append(RollFrame(start: start, end: stop, still: nil, transform: try await source.load(.preferredTransform)))
+                    layer.rolls.append(RollFrame(range: slice, still: nil, transform: try await source.load(.preferredTransform)))
                 }
             }
             if enter > .zero, let previous {
