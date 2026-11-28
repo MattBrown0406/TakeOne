@@ -241,8 +241,7 @@ struct TranscriptDesk: View {
                 let batch = Array(texts[start..<min(start + 16, texts.count)])
                 let input = try JSONEncoder().encode(["language": [language], "captions": batch])
                 let answer = try await AIClient.ask(provider, system: "Translate the supplied caption strings into the specified language. Return only a JSON array of translated strings, one per input, in order.", content: String(decoding: input, as: UTF8.self))
-                let values = try JSONDecoder().decode([String].self, from: Data(answer.utf8))
-                guard values.count == batch.count, values.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else { throw StudioError("Translation was incomplete. Try again.") }
+                let values = try ProviderWire.translations(from: answer, count: batch.count)
                 for (text, translated) in zip(batch, values) { translations[text] = translated }
             }
             for i in next.clips.indices {

@@ -14,6 +14,18 @@ enum RenderChecks {
         try await addTone(to: first)
         let env = ProcessInfo.processInfo.environment
         let selected = env["TAKEONE_RENDER_CASE"] ?? (env["TAKEONE_CREATOR_CHECK"] == "1" ? "Creator" : nil)
+        if selected == nil || selected == "Capture" { try await captureRecovery(first) }
+        if selected == "Capture" {
+            if let path = env["TAKEONE_RELAUNCH_ROOT"] {
+                let root = URL(fileURLWithPath: path, isDirectory: true)
+                let media = root.appendingPathComponent("Media", isDirectory: true)
+                try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+                let take = RecordingReceipt(grade: Grade(), name: "Simulator relaunch fixture")
+                try take.persist(in: root.appendingPathComponent("PendingRecordings"))
+                try FileManager.default.copyItem(at: first, to: media.appendingPathComponent(take.movie.lastPathComponent))
+            }
+            return
+        }
         if selected == nil || selected == "Creator" { try await creatorTools(first) }
         if selected == nil || selected == "4K" { try await horizontalExport(first) }
         if selected == "Creator" || selected == "4K" { return }
@@ -147,6 +159,69 @@ enum RenderChecks {
         precondition(active.yellowPixels > 10 && active.greenPixels > 20 && silent.yellowPixels < 5)
         precondition(cut.srt().contains("Hello there\nBonjour"))
         print("Verified processed speech, music ducking, bilingual subtitles and word highlights in an encoded MP4.")
+    }
+
+    @MainActor private static func captureRecovery(_ source: URL) async throws {
+        let countdown = RecordingCountdown()
+        var ticks = [Int?](), starts = 0
+        countdown.start(seconds: 1, tick: { ticks.append($0) }, record: { starts += 1 })
+        countdown.updateReadiness(false)
+        countdown.updateReadiness(true)
+        try await Task.sleep(for: .milliseconds(1100))
+        precondition(ticks == [1, nil] && starts == 0)
+        countdown.start(seconds: 1, tick: { ticks.append($0) }, record: { starts += 1 })
+        try await Task.sleep(for: .milliseconds(1200))
+        precondition(ticks == [1, nil, 1, nil] && starts == 1)
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        let catalog = folder.appendingPathComponent("Library.json")
+        let journal = folder.appendingPathComponent("PendingRecordings")
+        let backup = folder.appendingPathComponent("Library.backup")
+        let library = Library(file: catalog)
+        let script = Script(title: "Recovered script", body: "Original wording.")
+        let take = RecordingReceipt(grade: Grade(blur: 0.4), name: "Interrupted save", script: script, moments: [0.2])
+        let broken = RecordingReceipt(grade: Grade(), name: "Interrupted capture")
+        defer { for url in [folder, take.movie, broken.movie] { try? files.removeItem(at: url) } }
+        precondition(library.error == nil)
+        try take.persist(in: journal)
+        try files.copyItem(at: source, to: take.movie)
+        try files.moveItem(at: catalog, to: backup)
+        try files.createDirectory(at: catalog, withIntermediateDirectories: false)
+        let failed = await library.importRecording(take)
+        precondition(failed == nil && library.catalog.cuts.isEmpty && files.fileExists(atPath: take.movie.path))
+        precondition(files.fileExists(atPath: take.file(in: journal).path))
+        try files.removeItem(at: catalog)
+        try files.moveItem(at: backup, to: catalog)
+
+        let relaunched = Library(file: catalog)
+        precondition(relaunched.pendingRecordings == [take])
+        guard var cut = await relaunched.importRecording(relaunched.pendingRecordings[0]) else {
+            throw StudioError(relaunched.error ?? "Could not recover movie after relaunch")
+        }
+        precondition(cut.id == take.id && cut.clips.first?.file == take.movie.lastPathComponent)
+        precondition(cut.recordedScript == script && cut.clips.first?.moments == [0.2] && cut.clips.first?.grade == take.grade)
+        precondition(relaunched.pendingRecordings.isEmpty && !files.fileExists(atPath: take.file(in: journal).path))
+        cut.name = "Edited after recovery"
+        precondition(relaunched.save(cut))
+        try take.persist(in: journal)
+        let replay = Library(file: catalog)
+        let recovered = await replay.importRecording(take)
+        precondition(recovered == cut && replay.catalog.cuts == [cut])
+
+        try broken.persist(in: journal)
+        try Data("damaged".utf8).write(to: broken.movie)
+        try Data("bad metadata".utf8).write(to: broken.file(in: journal))
+        let damaged = Library(file: catalog)
+        guard let fallback = damaged.pendingRecordings.first, fallback.id == broken.id else { throw StudioError("Missing original movie reference") }
+        let rejected = await damaged.importRecording(fallback)
+        precondition(rejected == nil && files.fileExists(atPath: broken.movie.path))
+        damaged.discardRecording(fallback)
+        precondition(damaged.pendingRecordings.isEmpty && !files.fileExists(atPath: broken.movie.path))
+        try take.persist(in: journal)
+        damaged.discardRecording(take)
+        precondition(files.fileExists(atPath: take.movie.path) && Library(file: catalog).catalog.cuts == [cut])
+        print("Verified interrupted catalog writes, relaunch recovery, edits, damaged recordings and shared originals.")
     }
 
     @MainActor private static func restoredScripts() throws {

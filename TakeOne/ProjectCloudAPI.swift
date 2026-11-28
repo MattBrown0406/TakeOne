@@ -71,6 +71,7 @@ actor ProjectCloudAPI {
     let key: String
     private var session: CloudSession?
     private let persist: (CloudSession) throws -> Void
+    private var refreshTask: Task<CloudSession, Error>?
     private let network: URLSession
     init(base: URL, key: String, session: CloudSession? = nil, persist: @escaping (CloudSession) throws -> Void) {
         self.base = base; self.key = key; self.session = session; self.persist = persist
@@ -139,13 +140,23 @@ actor ProjectCloudAPI {
         return fresh
     }
 
+    private func refreshedSession(_ current: CloudSession) async throws -> CloudSession {
+        if let refreshTask { return try await refreshTask.value }
+        let task = Task {
+            defer { refreshTask = nil }
+            let req = request("auth/v1/token", "POST", query: [.init(name: "grant_type", value: "refresh_token")])
+            guard let next = try await authenticate(req, fields: ["refresh_token": current.refresh_token], allowConfirmation: false)
+            else { throw StudioError("Sign in to Supabase again.") }
+            return next
+        }
+        refreshTask = task
+        return try await task.value
+    }
+
     private func authorized(_ req: URLRequest) async throws -> URLRequest {
         guard var current = session else { throw StudioError("Sign in to use cloud storage.") }
         if current.expires_at < Date().timeIntervalSince1970 + 90 {
-            let refresh = request("auth/v1/token", "POST", query: [.init(name: "grant_type", value: "refresh_token")])
-            guard let next = try await authenticate(refresh, fields: ["refresh_token": current.refresh_token], allowConfirmation: false)
-            else { throw StudioError("Sign in to Supabase again.") }
-            current = next
+            current = try await refreshedSession(current)
         }
         var result = req
         result.setValue("Bearer " + current.access_token, forHTTPHeaderField: "Authorization")

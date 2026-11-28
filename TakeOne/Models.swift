@@ -639,3 +639,37 @@ struct RehearsalReport {
         return b - a
     }
 }
+
+@MainActor
+final class RecordingCountdown {
+    private var task: Task<Void, Never>?
+    private var tick: ((Int?) -> Void)?
+
+    func updateReadiness(_ ready: Bool) {
+        if !ready { cancel() }
+    }
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+        tick?(nil)
+        tick = nil
+    }
+
+    func start(seconds: Int, tick: @escaping (Int?) -> Void, record: @escaping () -> Void) {
+        cancel()
+        guard seconds > 0 else { record(); return }
+        self.tick = tick
+        tick(seconds)
+        task = Task {
+            for remaining in (0..<seconds).reversed() {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                if remaining > 0 { tick(remaining) }
+            }
+            self.tick = nil
+            self.task = nil
+            tick(nil)
+            record()
+        }
+    }
+}

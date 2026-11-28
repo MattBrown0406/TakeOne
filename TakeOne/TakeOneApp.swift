@@ -67,16 +67,17 @@ struct WorkspaceView: View {
                 OrientationDelegate.setEditing(false)
                 library.finishEditing()
             }) { cut in EditorView(initial: cut).environmentObject(library).onAppear { OrientationDelegate.setEditing(true) } }
-            .onChange(of: camera.finished?.url) { _, _ in
+            .task {
+                let pending = library.pendingRecordings
+                if !pending.isEmpty { desk = .cuts }
+                for take in pending { _ = await library.importRecording(take) }
+            }
+            .onChange(of: camera.finished?.id) { _, _ in
                 guard let take = camera.finished else { return }
                 camera.finished = nil
                 Task {
-                    do {
-                        var (clip, shape, definition) = try await inspectMovie(take.url, grade: take.grade)
-                        clip.moments = take.moments
-                        let cut = Cut(name: take.name, clips: [clip], shape: shape, definition: definition, recordedScript: take.script, takeSource: take.script == nil ? nil : clip)
-                        if library.save(cut) { desk = .cuts; editor = cut }
-                    } catch { library.error = error.localizedDescription }
+                    if let cut = await library.importRecording(take) { desk = .cuts; editor = cut }
+                    else { desk = .cuts }
                 }
             }
             .alert("Take One", isPresented: Binding(get: { library.error != nil || camera.message != nil }, set: { if !$0 { library.error = nil; camera.message = nil } })) {

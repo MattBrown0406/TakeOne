@@ -48,6 +48,22 @@ struct CopyProposal: Decodable {
 }
 
 enum ProviderWire {
+    static func translations(from reply: String, count: Int) throws -> [String] {
+        var text = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("```") {
+            let lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
+            if let first = lines.first, ["```json", "```"].contains(first.trimmingCharacters(in: .whitespaces).lowercased()),
+               lines.last?.trimmingCharacters(in: .whitespaces) == "```" {
+                text = lines.dropFirst().dropLast().joined(separator: "\n")
+            }
+        }
+        guard let values = try? JSONDecoder().decode([String].self, from: Data(text.utf8)),
+              values.count == count, values.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+            throw StudioError("Translation was incomplete. Try again.")
+        }
+        return values
+    }
+
     static func request(_ provider: AIProvider, model: String, key: String, system: String, content: String) throws -> URLRequest {
         var request = URLRequest(url: provider.endpoint)
         request.httpMethod = "POST"; request.timeoutInterval = 90

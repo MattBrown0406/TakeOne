@@ -23,7 +23,7 @@ struct StudioView: View {
     @State private var running = false
     @State private var reset = 0
     @State private var counting: Int?
-    @State private var timer: Task<Void, Never>?
+    @State private var timer = RecordingCountdown()
     @State private var retry = 0
     @State private var manualFocus = false
     @State private var lensPosition = 0.5
@@ -89,7 +89,8 @@ struct StudioView: View {
             UIApplication.shared.isIdleTimerDisabled = value
         }
         .onChange(of: script?.id) { _, _ in reset += 1 }
-        .onChange(of: camera.status) { _, status in
+        .onReceive(camera.$status) { status in
+            timer.updateReadiness(status == .ready)
             if status == .ready && manualFocus { camera.setFocusPosition(lensPosition) }
         }
         .onChange(of: grade) { _, value in camera.setGrade(value) }
@@ -281,19 +282,12 @@ struct StudioView: View {
             }.navigationTitle("Teleprompter").toolbar { Button("Done") { panel = nil } }
         }.presentationDetents([.medium, .large])
     }
-    private func cancelCount() { timer?.cancel(); timer = nil; counting = nil }
+    private func cancelCount() { timer.cancel() }
     private func beginCount() {
         cancelCount(); running = false; reset += 1
-        let seconds = countIn
-        timer = Task { @MainActor in
-            if seconds > 0 {
-                for n in (1...seconds).reversed() {
-                    counting = n
-                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                }
-            }
-            counting = nil
-            guard !Task.isCancelled, scene == .active else { return }
+        guard scene == .active, camera.status == .ready else { return }
+        timer.start(seconds: countIn, tick: { counting = $0 }) {
+            guard scene == .active, camera.status == .ready else { return }
             camera.start(grade: grade, name: script?.displayTitle ?? "New take", script: script)
         }
     }

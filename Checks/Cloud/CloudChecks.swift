@@ -64,8 +64,13 @@ struct CloudChecks {
         let (_, denied) = try await URLSession.shared.data(for: req)
         try require([400, 403, 404].contains((denied as? HTTPURLResponse)?.statusCode ?? 0), "Other account can download media")
         let expired = CloudSession(user: account.user, access_token: account.access_token, refresh_token: account.refresh_token, expires_at: 0)
-        let refreshing = ProjectCloudAPI(base: base, key: key, session: expired) { _ in }
-        try require(try await refreshing.versions().count == 2, "Token refresh failed")
+        var refreshCount = 0
+        let refreshing = ProjectCloudAPI(base: base, key: key, session: expired) { _ in refreshCount += 1 }
+        try await withThrowingTaskGroup(of: Int.self) { group in
+            for _ in 0..<8 { group.addTask { try await refreshing.versions().count } }
+            for try await count in group { try require(count == 2, "Token refresh failed") }
+        }
+        try require(refreshCount == 1, "Concurrent reads rotated the same refresh token more than once")
         for _ in 0..<30 { try await again.publish(draft) }
         let firstPage = try await again.versions()
         try require(firstPage.count == 30, "Unexpected page size")

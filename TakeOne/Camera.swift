@@ -2,14 +2,6 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
-struct FinishedTake {
-    let url: URL
-    let grade: Grade
-    let name: String
-    let script: Script?
-    let moments: [Double]
-}
-
 // Session configuration is confined to work, preview frames to displayQueue, and observable state to the main queue.
 final class Camera: NSObject, @unchecked Sendable, ObservableObject, AVCaptureFileOutputRecordingDelegate, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
     enum Status: Equatable { case loading, ready, blocked, unavailable(String) }
@@ -21,7 +13,7 @@ final class Camera: NSObject, @unchecked Sendable, ObservableObject, AVCaptureFi
     @Published private(set) var monitorAvailable = true
     @Published var frame: CGImage?
     @Published var message: String?
-    @Published var finished: FinishedTake?
+    @Published var finished: RecordingReceipt?
     let speechInput = SpeechInput()
     @Published private(set) var hasSpeechInput = false
     private let speechAudio = AVCaptureAudioDataOutput()
@@ -41,10 +33,7 @@ final class Camera: NSObject, @unchecked Sendable, ObservableObject, AVCaptureFi
     private var requested: (Definition, Bool) = (.hd, true)
     private var lastFrame: Double = 0
     private var monitorGrade = Grade()
-    private var takeGrade = Grade()
-    private var takeName = ""
-    private var takeScript: Script?
-    private var moments = [Double]()
+    private var take: RecordingReceipt?
     private var captureAngle: CGFloat = 90
     private var previewAngle: CGFloat = 90
     @Published private(set) var monitorDevice: AVCaptureDevice?
@@ -227,22 +216,24 @@ final class Camera: NSObject, @unchecked Sendable, ObservableObject, AVCaptureFi
         guard status == .ready, !busy, !recording else { return }
         busy = true
         work.async {
-            guard self.active, self.session.isRunning, !self.movie.isRecording else {
+            guard self.active, self.session.isRunning, !self.session.isInterrupted, !self.movie.isRecording else {
                 DispatchQueue.main.async { self.busy = false }; return
             }
             do {
-                let url = try Vault.newURL(ext: "mov")
-                self.takeGrade = grade; self.takeName = name; self.takeScript = script; self.moments = []
+                let take = RecordingReceipt(grade: grade, name: name, script: script)
+                try FileManager.default.createDirectory(at: Vault.media, withIntermediateDirectories: true)
+                try take.persist()
+                self.take = take
                 self.stopWhenStarted = false
                 self.pendingRecording = true
-                self.movie.startRecording(to: url, recordingDelegate: self)
+                self.movie.startRecording(to: take.movie, recordingDelegate: self)
             } catch { DispatchQueue.main.async { self.busy = false; self.message = error.localizedDescription } }
         }
     }
     func markMoment() {
         work.async {
             let time = self.movie.recordedDuration.seconds
-            if self.movie.isRecording, time.isFinite { self.moments.append(max(0, time)) }
+            if self.movie.isRecording, time.isFinite { self.take?.moments.append(max(0, time)) }
         }
     }
 
@@ -273,13 +264,16 @@ final class Camera: NSObject, @unchecked Sendable, ObservableObject, AVCaptureFi
         let success = ns == nil || ns?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool == true
         work.async {
             self.pendingRecording = false
-            let take = FinishedTake(url: url, grade: self.takeGrade, name: self.takeName, script: self.takeScript, moments: self.moments)
+            let take = self.take
+            self.take = nil
+            // The initial receipt already protects the movie if storage fills while saving markers.
+            if let take, !take.moments.isEmpty { try? take.persist() }
             if !self.active, self.session.isRunning { self.session.stopRunning() }
             if self.active && self.configureAfterFinish { self.configure() } else { self.updateConnections() }
             DispatchQueue.main.async {
                 self.recording = false; self.busy = false; self.began = nil
-                if success { self.finished = take }
-                else { self.message = ns?.localizedDescription ?? "The recording could not be saved." }
+                self.finished = take
+                if !success { self.message = ns?.localizedDescription ?? "Recording stopped before completion." }
             }
         }
     }

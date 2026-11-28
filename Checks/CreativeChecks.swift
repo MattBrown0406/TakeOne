@@ -220,6 +220,15 @@ enum CreativeChecks {
     }
 
     private static func providers() throws {
+        let captions = #"["¡Hola!","静かな朝"]"#
+        for reply in [captions, "```json\n" + captions + "\n```", " ```JSON\r\n" + captions + "\r\n``` "] {
+            let values = try ProviderWire.translations(from: reply, count: 2)
+            precondition(values == ["¡Hola!", "静かな朝"])
+        }
+        for reply in ["[]", #"["one"," "]"#, "```json\n" + captions, captions + " extra"] {
+            do { _ = try ProviderWire.translations(from: reply, count: 2); preconditionFailure("Invalid caption batch accepted") } catch {}
+        }
+
         for provider in AIProvider.allCases {
             let standIn = UUID().uuidString
             let request = try ProviderWire.request(provider, model: "test-model", key: standIn, system: "rules", content: "spoken words")

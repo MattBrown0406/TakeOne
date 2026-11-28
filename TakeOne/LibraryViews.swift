@@ -134,6 +134,8 @@ struct CutsView: View {
     @State private var item: PhotosPickerItem?
     @State private var importing = false
     @State private var deleting: Cut?
+    @State private var discarding: RecordingReceipt?
+    @State private var sharing: RecordingReceipt?
     @State private var cloudBrowser = false
     @State private var cloudCut: Cut?
     var body: some View {
@@ -146,13 +148,29 @@ struct CutsView: View {
                 }.disabled(importing)
             }
             if importing { ProgressView("Importing video…") }
-            if library.catalog.cuts.isEmpty {
+            if library.catalog.cuts.isEmpty && library.pendingRecordings.isEmpty {
                 Spacer()
                 ContentUnavailableView("Your first cut", systemImage: "film.stack", description: Text("Record a take in Studio or import a video from Photos to start editing."))
                 Spacer()
             } else {
                 ScrollView {
                     LazyVStack(spacing: 10) {
+                        ForEach(library.pendingRecordings) { take in
+                            HStack {
+                                VStack(alignment: .leading) { Text(take.name).font(.headline); Text("Pending recording").font(.caption) }
+                                Spacer()
+                                if library.importingRecordings.contains(take.id) { ProgressView() }
+                                else {
+                                    Menu("Recover") {
+                                        Button("Retry saving to Cuts") { Task { if let cut = await library.importRecording(take) { open(cut) } } }
+                                        if FileManager.default.fileExists(atPath: take.movie.path) {
+                                            Button("Share original movie") { sharing = take }
+                                        }
+                                        Button("Discard pending recording", role: .destructive) { discarding = take }
+                                    }
+                                }
+                            }.padding(10).background(Color.panel, in: RoundedRectangle(cornerRadius: 18))
+                        }
                         ForEach(library.catalog.cuts) { cut in
                             HStack(spacing: 13) {
                                 Button { open(cut) } label: {
@@ -182,6 +200,10 @@ struct CutsView: View {
                 }
             }
         }.sheet(isPresented: $cloudBrowser) { CloudProjectsView() }
+        .sheet(item: $sharing) { ShareActivity(urls: [$0.movie], copy: "") }
+        .confirmationDialog("Discard this pending recording?", isPresented: Binding(get: { discarding != nil }, set: { if !$0 { discarding = nil } }), presenting: discarding) { take in
+            Button("Discard recording", role: .destructive) { library.discardRecording(take); discarding = nil }
+        } message: { _ in Text("This removes the pending take and its original movie unless another cut uses it.") }
         .sheet(item: $cloudCut) { CloudProjectsView(cut: $0) }
         .task(id: item) {
             guard let selected = item else { return }

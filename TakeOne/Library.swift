@@ -39,11 +39,15 @@ final class Library: ObservableObject {
     }
     @Published private(set) var catalog: Catalog
     @Published var error: String?
+    @Published private(set) var pendingRecordings: [RecordingReceipt] = []
+    @Published private(set) var importingRecordings = Set<UUID>()
+    private let recordingDirectory: URL
     private let file: URL
     private var writable = true
     private var retiredFiles = Set<String>()
     init(file: URL = Vault.root.appendingPathComponent("Library.json")) {
         self.file = file
+        recordingDirectory = file.deletingLastPathComponent().appendingPathComponent("PendingRecordings", isDirectory: true)
         let intro = Script(title: "My first take", body: "Every good story starts with a first take.\n\nLook into the lens, take a breath, and speak like you’re talking to a friend.\n\nThis is your space to make something worth sharing.")
         catalog = Catalog(scripts: [intro], selected: intro.id, cuts: [])
         do {
@@ -55,6 +59,47 @@ final class Library: ObservableObject {
             writable = false
             self.error = "The library could not be opened. Your saved files have been preserved. " + error.localizedDescription
         }
+        do { pendingRecordings = try RecordingReceipt.pending(in: recordingDirectory) }
+        catch { self.error = self.error ?? error.localizedDescription }
+    }
+
+    func importRecording(_ take: RecordingReceipt) async -> Cut? {
+        guard importingRecordings.insert(take.id).inserted else { return nil }
+        defer { importingRecordings.remove(take.id) }
+        if !pendingRecordings.contains(where: { $0.id == take.id }) { pendingRecordings.insert(take, at: 0) }
+        do {
+            let cut: Cut
+            if let saved = catalog.cuts.first(where: { $0.id == take.id }) {
+                cut = saved
+            } else {
+                var (clip, shape, definition) = try await inspectMovie(take.movie, grade: take.grade)
+                clip.moments = take.moments
+                cut = Cut(id: take.id, name: take.name, created: take.created, clips: [clip], shape: shape, definition: definition,
+                          recordedScript: take.script, takeSource: take.script == nil ? nil : clip)
+                guard save(cut) else { throw StudioError(error ?? "Could not save the recorded cut.") }
+            }
+            try removeReceipt(take)
+            return cut
+        } catch {
+            self.error = "Could not finish saving this take. Open Cuts to retry or share the original movie. " + error.localizedDescription
+            return nil
+        }
+    }
+
+    func discardRecording(_ take: RecordingReceipt) {
+        guard writable, !importingRecordings.contains(take.id) else { return }
+        do {
+            if !catalog.cuts.contains(where: { $0.mediaFiles.contains(take.movie.lastPathComponent) }) {
+                do { try FileManager.default.removeItem(at: take.movie) }
+                catch let error as CocoaError where error.code == .fileNoSuchFile { }
+            }
+            try removeReceipt(take)
+        } catch { self.error = error.localizedDescription }
+    }
+    private func removeReceipt(_ take: RecordingReceipt) throws {
+        do { try FileManager.default.removeItem(at: take.file(in: recordingDirectory)) }
+        catch let error as CocoaError where error.code == .fileNoSuchFile { }
+        pendingRecordings.removeAll { $0.id == take.id }
     }
     var script: Script? { catalog.scripts.first { $0.id == catalog.selected } }
     private func persist() throws {

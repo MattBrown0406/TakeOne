@@ -26,6 +26,35 @@ enum Vault {
     }
 }
 
+/// Written before capture begins. Its ID names both the original movie and the resulting cut.
+struct RecordingReceipt: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var created = Date()
+    var grade: Grade
+    var name: String
+    var script: Script?
+    var moments: [Double] = []
+
+    var movie: URL { Vault.url(id.uuidString + ".mov") }
+    static var directory: URL { Vault.root.appendingPathComponent("PendingRecordings", isDirectory: true) }
+    func file(in directory: URL) -> URL { directory.appendingPathComponent(id.uuidString + ".json") }
+    func persist(in directory: URL = Self.directory) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(self).write(to: file(in: directory), options: .atomic)
+    }
+    static func pending(in directory: URL) throws -> [RecordingReceipt] {
+        let urls: [URL]
+        do { urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return [] }
+        return try urls.compactMap { url -> RecordingReceipt? in
+            guard url.pathExtension == "json", let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { return nil }
+            let data = try Data(contentsOf: url)
+            if let take = try? JSONDecoder().decode(Self.self, from: data), take.id == id { return take }
+            return RecordingReceipt(id: id, grade: Grade(), name: "Recovered recording")
+        }.sorted { $0.created > $1.created }
+    }
+}
+
 /// An imported copy is temporary until its catalog write succeeds.
 final class StagedMedia: @unchecked Sendable {
     let url: URL
