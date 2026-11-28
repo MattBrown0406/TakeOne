@@ -67,6 +67,7 @@ struct SubtitleEditor: View {
                     Picker("Safe-area guide", selection: $guide) { ForEach(["Off", "Reels", "TikTok", "Facebook"], id: \.self) { Text($0) } }
                 } footer: { if guide != "Off" { Text("Shading approximates app controls and appears only in this preview.") } }
                 Section("Subtitle style") {
+                    Toggle("Highlight spoken word", isOn: Binding(get: { appearance.highlightWords == true }, set: { style(\.highlightWords).wrappedValue = $0 }))
                     Picker("Font", selection: style(\.font)) { ForEach(SubtitleFont.allCases, id: \.self) { Text($0.rawValue) } }
                     ColorPicker("Text color", selection: color, supportsOpacity: false)
                     ValueSlider(title: "Size", value: style(\.scale), range: 0.7...1.8, display: String(format: "%.0f%%", appearance.scale * 100))
@@ -228,6 +229,7 @@ private struct CueForm: View {
         NavigationStack {
             Form {
                 TextField("Subtitle text", text: $cue.text, axis: .vertical).lineLimit(2...6)
+                TextField("Second-language subtitle", text: Binding(get: { cue.translation ?? "" }, set: { cue.translation = $0 }), axis: .vertical)
                 ValueSlider(title: "Start", value: $cue.start, range: clip.start...clip.end, step: 0.01, display: clockText(cue.start, precise: true))
                 ValueSlider(title: "End", value: $cue.end, range: clip.start...clip.end, step: 0.01, display: clockText(cue.end, precise: true))
                 if !valid { Text("Enter text and choose an interval that fits between neighboring subtitles.").font(.footnote) }

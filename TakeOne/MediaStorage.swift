@@ -50,6 +50,7 @@ extension Cut {
     var mediaFiles: Set<String> {
         let segments = clips + (takeSource.map { [$0] } ?? [])
         var files = Set(segments.map(\.file))
+        files.formUnion(segments.compactMap { $0.polishedAudio?.file })
         for clip in segments { files.formUnion((clip.cutaways ?? []).map(\.file)) }
         if let music { files.insert(music) }
         return files
@@ -65,6 +66,7 @@ extension Cut {
         func restoredSegment(_ original: Segment) throws -> Segment {
             var result = original
             result.file = try restored(original.file)
+            if let audio = original.polishedAudio { result.polishedAudio?.file = try restored(audio.file) }
             if var overlays = result.cutaways {
                 for j in overlays.indices { overlays[j].file = try restored(overlays[j].file) }
                 result.cutaways = overlays

@@ -92,7 +92,7 @@ struct FrameLayer {
         return resized.transformed(by: CGAffineTransform(translationX: x - resized.extent.minX, y: y - resized.extent.minY))
     }
 
-    static func caption(_ text: String, size: CGSize, styling: SubtitleStyle? = nil) -> CIImage? {
+    static func caption(_ text: String, size: CGSize, styling: SubtitleStyle? = nil, highlight: NSRange? = nil) -> CIImage? {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let width = size.width * 0.86, unit = min(size.width, size.height)
         let style = NSMutableParagraphStyle()
@@ -108,7 +108,12 @@ struct FrameLayer {
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font, .paragraphStyle: style, .foregroundColor: color
         ]
-        let label = NSAttributedString(string: text, attributes: attributes)
+        let label = NSMutableAttributedString(string: text, attributes: attributes)
+        if let highlight {
+            let accent: UIColor = selected.rgb == 0xffdc30 ? .cyan : UIColor(red: 1, green: 0.86, blue: 0.19, alpha: 1)
+            label.addAttribute(.foregroundColor, value: accent, range: highlight)
+            label.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: highlight)
+        }
         let inset = unit * 0.018
         let h = min(size.height * 0.55, ceil(label.boundingRect(with: CGSize(width: width - 2 * inset, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).height) + 2 * inset)
         let labelSize = CGSize(width: width, height: max(h, 1))
@@ -129,7 +134,7 @@ final class SubtitleTrack {
     let cues: [Subtitle]
     let style: SubtitleStyle
     private let lock = NSLock()
-    private var cached: (UUID, CGSize, CIImage)?
+    private var cached: (UUID, CGSize, NSRange?, CIImage)?
     init(_ clip: Segment, brand: BrandKit? = nil, shape: FrameShape = .vertical) {
         cues = clip.visibleSubtitles
         style = clip.subtitleAppearance(brand: brand, shape: shape)
@@ -137,9 +142,10 @@ final class SubtitleTrack {
     func raster(at time: Double, size: CGSize) -> CIImage? {
         guard let cue = Subtitle.active(in: cues, at: time) else { return nil }
         lock.lock(); defer { lock.unlock() }
-        if let cached, cached.0 == cue.id, cached.1 == size { return cached.2 }
-        guard let image = FrameLayer.caption(cue.text, size: size, styling: style) else { return nil }
-        cached = (cue.id, size, image)
+        let highlight = style.highlightWords == true ? cue.highlightedRange(at: time) : nil
+        if let cached, cached.0 == cue.id, cached.1 == size, cached.2 == highlight { return cached.3 }
+        guard let image = FrameLayer.caption(cue.displayText, size: size, styling: style, highlight: highlight) else { return nil }
+        cached = (cue.id, size, highlight, image)
         return image
     }
 }

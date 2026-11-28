@@ -67,6 +67,7 @@ struct SubtitleStyle: Codable, Equatable {
     var font: SubtitleFont = .modern
     var rgb: Int = 0xffffff
     var scale: Double = 1
+    var highlightWords: Bool?
     var baseline: Double = 0.23
 }
 
@@ -75,6 +76,51 @@ struct Subtitle: Identifiable, Codable, Equatable {
     var start: Double
     var end: Double
     var text: String
+    var words: [TimedWord]?
+    var translation: String?
+
+    var displayText: String {
+        guard let translation, !translation.isEmpty else { return text }
+        return text + "\n" + translation
+    }
+    var timedWords: [TimedWord] {
+        if let words, !words.isEmpty, words.map(\.text).joined(separator: " ") == text { return words }
+        let parts = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        return parts.enumerated().map { i, word in
+            let step = (end - start) / Double(parts.count)
+            return TimedWord(text: word, start: start + Double(i) * step, end: start + Double(i + 1) * step)
+        }
+    }
+    func highlightedRange(at time: Double) -> NSRange? {
+        var offset = 0
+        let string = text as NSString
+        for word in timedWords {
+            let range = string.range(of: word.text, options: [], range: NSRange(location: offset, length: string.length - offset))
+            guard range.location != NSNotFound else { return nil }
+            if time >= word.start && time < word.end { return range }
+            offset = NSMaxRange(range)
+        }
+        return nil
+    }
+}
+
+struct TimedWord: Codable, Equatable {
+    var text: String
+    var start: Double
+    var end: Double
+}
+
+struct SpeechSpan: Codable, Equatable {
+    var start: Double
+    var end: Double
+}
+
+struct PolishedAudio: Codable, Equatable {
+    var file: String
+    var origin: Double
+    var speech: [SpeechSpan]
+    var originalLevel: Double
+    var processedLevel: Double
 }
 
 struct FaceSample: Codable, Equatable {
@@ -127,6 +173,7 @@ struct Segment: Identifiable, Codable, Equatable {
     var framing: Framing?
     var formats: [String: Framing]?
     var cutaways: [Cutaway]?
+    var polishedAudio: PolishedAudio?
     var moments: [Double]?
     var facePaths: [String: [FaceSample]]?
     var subtitles: [Subtitle]?
@@ -373,5 +420,128 @@ struct TakeRange: Identifiable {
             }
         }
         return result
+    }
+}
+
+struct TranscriptLine: Identifiable {
+    struct ID: Hashable { let clip: UUID; let cue: UUID }
+    let clip: Segment
+    let cue: Subtitle
+    let offset: Double
+    var id: ID { ID(clip: clip.id, cue: cue.id) }
+    var start: Double { max(clip.start, cue.start) }
+    var end: Double { min(clip.end, cue.end) }
+    func timelineTime(_ source: Double) -> Double {
+        offset + (min(end, max(start, source)) - clip.start) / clip.rate
+    }
+}
+
+extension Cut {
+    var transcript: [TranscriptLine] {
+        var offset = 0.0, result: [TranscriptLine] = []
+        for (i, clip) in clips.enumerated() {
+            for cue in clip.visibleSubtitles where min(clip.end, cue.end) > max(clip.start, cue.start) {
+                result.append(TranscriptLine(clip: clip, cue: cue, offset: offset))
+            }
+            offset += clip.duration - overlap(after: i)
+        }
+        return result
+    }
+
+    mutating func cutTranscript(_ first: TranscriptLine, through last: TranscriptLine) -> Bool {
+        guard let a = clips.firstIndex(where: { $0.id == first.clip.id }),
+              let b = clips.firstIndex(where: { $0.id == last.clip.id }), a <= b else { return false }
+        var draft = self
+        for i in (a...b).reversed() {
+            let clip = clips[i]
+            let start = i == a ? first.start : clip.start, end = i == b ? last.end : clip.end
+            guard draft.replaceRange(in: clip.id, from: start, to: end, with: nil) else { return false }
+        }
+        self = draft
+        return true
+    }
+
+    /// Split only the affected boundaries, leaving uncaptioned footage and the original media intact.
+    mutating func moveTranscript(_ first: TranscriptLine, through last: TranscriptLine, before target: TranscriptLine) -> Bool {
+        guard let a = clips.firstIndex(where: { $0.id == first.clip.id }),
+              let b = clips.firstIndex(where: { $0.id == last.clip.id }),
+              let d = clips.firstIndex(where: { $0.id == target.clip.id }), a <= b,
+              a < b || first.start < last.end,
+              d < a || d > b || (d == a && target.start < first.start) || (d == b && target.start >= last.end) else { return false }
+        var moved: [Segment] = [], remainder: [Segment] = [], destination: Int?
+        for (i, clip) in clips.enumerated() {
+            var bounds = Set([clip.start, clip.end])
+            if i == a { bounds.insert(first.start) }
+            if i == b { bounds.insert(last.end) }
+            if i == d { bounds.insert(target.start) }
+            let sorted = bounds.sorted()
+            for (start, end) in zip(sorted, sorted.dropFirst()) {
+                var piece = clip
+                if start != clip.start { piece.id = UUID() }
+                piece.start = start; piece.end = end
+                if end != clip.end { piece.join = nil }
+                if i == d && start == target.start { destination = remainder.count }
+                if (i > a || (i == a && start >= first.start)) && (i < b || (i == b && end <= last.end)) {
+                    moved.append(piece)
+                } else { remainder.append(piece) }
+            }
+        }
+        guard let destination, !moved.isEmpty else { return false }
+        remainder.insert(contentsOf: moved, at: destination)
+        clips = remainder
+        return true
+    }
+
+    func srt() -> String {
+        func stamp(_ seconds: Double) -> String {
+            let ms = Int((max(0, seconds) * 1000).rounded())
+            return String(format: "%02d:%02d:%02d,%03d", ms / 3600000, ms / 60000 % 60, ms / 1000 % 60, ms % 1000)
+        }
+        let ordered = transcript.sorted { $0.timelineTime($0.start) < $1.timelineTime($1.start) }
+        return ordered.enumerated().map { index, line in
+            "\(index + 1)\n\(stamp(line.timelineTime(line.start))) --> \(stamp(line.timelineTime(line.end)))\n\(line.cue.displayText)\n"
+        }.joined(separator: "\n")
+    }
+
+    mutating func correctTranscript(_ original: String, to replacement: String) {
+        guard !original.isEmpty, !replacement.isEmpty else { return }
+        let pattern = "(?<![\\p{L}\\p{N}_])" + NSRegularExpression.escapedPattern(for: original) + "(?![\\p{L}\\p{N}_])"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return }
+        func corrected(_ text: String) -> String {
+            regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: NSRegularExpression.escapedTemplate(for: replacement))
+        }
+        for i in clips.indices {
+            guard var cues = clips[i].subtitles else { continue }
+            for j in cues.indices {
+                let next = corrected(cues[j].text)
+                if next != cues[j].text {
+                    cues[j].text = next
+                    cues[j].words = cues[j].words?.map { var word = $0; word.text = corrected(word.text); return word }
+                }
+                if let second = cues[j].translation { cues[j].translation = corrected(second) }
+            }
+            clips[i].subtitles = cues
+        }
+    }
+
+    var duckingSpans: [SpeechSpan] {
+        let total = duration
+        var ranges: [SpeechSpan] = [], offset = 0.0
+        for (i, clip) in clips.enumerated() {
+            if clip.volume > 0 {
+                for speech in clip.polishedAudio?.speech ?? [] {
+                    let a = max(clip.start, speech.start), b = min(clip.end, speech.end)
+                    if b > a { ranges.append(SpeechSpan(start: max(0, offset + (a - clip.start) / clip.rate - 0.12), end: min(total, offset + (b - clip.start) / clip.rate + 0.2))) }
+                }
+            }
+            offset += clip.duration - overlap(after: i)
+        }
+        var merged: [SpeechSpan] = []
+        for span in ranges.sorted(by: { $0.start < $1.start }) {
+            if let last = merged.last, span.start <= last.end + 0.2 {
+                merged[merged.count - 1].end = max(last.end, span.end)
+            } else { merged.append(span) }
+        }
+        return merged
     }
 }

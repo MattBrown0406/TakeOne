@@ -96,6 +96,7 @@ struct RehearsalView: View {
     @AppStorage("cueSize") private var fontSize = 27.0
     @AppStorage("cueMirror") private var mirror = false
     @AppStorage("voiceFollow") private var voiceMode = false
+    @State private var timedRead = false
     @StateObject private var voice = VoiceFollower()
     @State private var running = false
     @State private var reset = 0
@@ -103,6 +104,7 @@ struct RehearsalView: View {
         VStack(spacing: 10) {
             HStack {
                 SectionLabel("Rehearsal"); Spacer()
+                Button("Timed read") { running = false; voice.stop(); timedRead = true }
                 Button("Done") { dismiss() }
             }
             Text(script.displayTitle).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
@@ -124,6 +126,7 @@ struct RehearsalView: View {
             else if running && voiceMode { await voice.start(script: script.body, reset: reset, cameraInput: nil) }
             else { voice.stop() }
         }
+        .sheet(isPresented: $timedRead) { TimedRehearsal(script: script) }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear { voice.stop(); UIApplication.shared.isIdleTimerDisabled = false }
     }

@@ -68,6 +68,8 @@ struct EditorView: View {
     @State private var redo: [Cut] = []
     @State private var tool: EditTool?
     @State private var add = false
+    @State private var transcriptDesk = false
+    @State private var audioDesk = false
     @State private var brands = false
     @State private var exporting = false
     @State private var subtitles = false
@@ -117,6 +119,8 @@ struct EditorView: View {
                 }
             }
             .sheet(isPresented: $creative) { CreativeDesk(cut: cut) { commit($0) } }
+            .sheet(isPresented: $transcriptDesk) { TranscriptDesk(cut: cut) { commit($0) } }
+            .sheet(isPresented: $audioDesk) { AudioPolishDesk(cut: cut) { commit($0) } }
             .sheet(isPresented: $brands) {
                 BrandStudio(cut: cut) { kit in var next = cut; next.applyBrand(kit); return commit(next) }
             }
@@ -140,6 +144,8 @@ struct EditorView: View {
             Button { dismiss() } label: { Image(systemName: "chevron.left").frame(width: 34, height: 40) }.accessibilityLabel("Back to cuts")
             Menu {
                 Button("Rename cut") { name = cut.name; rename = true }
+                Button("Edit by transcript") { playback.pause(); transcriptDesk = true }
+                Button("Audio polish") { playback.pause(); audioDesk = true }
                 Button("Brand kits") { playback.pause(); brands = true }
             } label: {
                 HStack(spacing: 4) { Text(cut.name).font(.headline).lineLimit(1); Image(systemName: "chevron.down").font(.caption2) }

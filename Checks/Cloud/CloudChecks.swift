@@ -30,11 +30,13 @@ struct CloudChecks {
         try await owner.upload(file, digest: digest)
         try await owner.upload(file, digest: digest)
         var segment = Segment(file: file.lastPathComponent, sourceDuration: 4, end: 4)
+        segment.polishedAudio = PolishedAudio(file: "clean.m4a", origin: 0, speech: [SpeechSpan(start: 1, end: 3)], originalLevel: 0.09, processedLevel: 0.12)
+        segment.subtitles = [Subtitle(start: 1, end: 2, text: "Hi", words: [TimedWord(text: "Hi", start: 1, end: 2)], translation: "Hola")]
         segment.cutaways = [Cutaway(file: "overlay.mov", kind: .video, start: 1, end: 3)]
         var kit = BrandKit(); kit.endCard = "Final frame"
         var cut = Cut(name: "Round trip", clips: [segment], shape: .horizontal, definition: .uhd)
         cut.brand = kit
-        let sources = [segment.file:digest, "overlay.mov":digest]
+        let sources = [segment.file:digest, "overlay.mov":digest, "clean.m4a":digest]
         let draftID = UUID()
         let draft = CloudManifest(cut: cut, sources: sources, renders: [:])
         try await owner.publish(draft, id: draftID)

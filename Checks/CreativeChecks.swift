@@ -3,6 +3,7 @@ import Foundation
 enum CreativeChecks {
     static func run() throws {
         try production()
+        try transcriptEditing()
         try comparisonAndGenerationRecovery()
         try stagedFileOwnership()
         try providers()
@@ -10,6 +11,41 @@ enum CreativeChecks {
         try legacyAndFormats()
         voiceMatching()
         randomizedTimeline()
+    }
+    private static func transcriptEditing() throws {
+        let intro = Subtitle(start: 0, end: 1, text: "Say Finn Finn", words: [
+            TimedWord(text: "Say", start: 0, end: 0.2),
+            TimedWord(text: "Finn", start: 0.3, end: 0.5),
+            TimedWord(text: "Finn", start: 0.6, end: 0.9)], translation: "Hola Finn")
+        let middle = Subtitle(start: 2, end: 3, text: "The second line.")
+        let end = Subtitle(start: 4, end: 5, text: "Finnish ending")
+        precondition(intro.highlightedRange(at: 0.7) == NSRange(location: 9, length: 4))
+        precondition(intro.highlightedRange(at: 0.55) == nil && middle.timedWords.count == 3)
+        var clip = Segment(file: "movie.mov", sourceDuration: 6, end: 6)
+        clip.subtitles = [intro, middle, end]
+        clip.rate = 2
+        clip.polishedAudio = PolishedAudio(file: "voice.m4a", origin: -0.1,
+            speech: [SpeechSpan(start: 1, end: 2), SpeechSpan(start: 2.1, end: 3)], originalLevel: 0.03, processedLevel: 0.12)
+        var cut = Cut(name: "Test", clips: [clip], shape: .vertical, definition: .hd)
+        precondition(cut.srt().contains("00:00:00,000 --> 00:00:00,500\nSay Finn Finn\nHola Finn"))
+        precondition(cut.duckingSpans.count == 1 && abs(cut.duckingSpans[0].start - 0.38) < 0.00001 && cut.duckingSpans[0].end == 1.7)
+        let lines = cut.transcript
+        precondition(cut.moveTranscript(lines[1], through: lines[2], before: lines[0]))
+        precondition(cut.duration == 3 && cut.clips.map(\.start) == [2, 0, 5] && Set(cut.clips.map(\.id)).count == 3)
+        precondition(cut.transcript.map { $0.cue.text } == [middle.text, end.text, intro.text])
+        cut.correctTranscript("Finn", to: "Fynn")
+        precondition(cut.transcript.map { $0.cue.text } == [middle.text, end.text, "Say Fynn Fynn"])
+        precondition(cut.transcript.last?.cue.translation == "Hola Fynn")
+        precondition(cut.transcript.last?.cue.timedWords.last?.start == 0.6)
+        var shortened = cut
+        precondition(shortened.cutTranscript(shortened.transcript[0], through: shortened.transcript[1]))
+        precondition(shortened.transcript.count == 1 && shortened.duration == 1.5)
+        let before = cut
+        precondition(!cut.moveTranscript(cut.transcript[0], through: cut.transcript[1], before: cut.transcript[0]) && cut == before)
+        try cut.restoreMediaNames(["movie.mov": "restored.mov", "voice.m4a": "restored.m4a"])
+        precondition(cut.mediaFiles == ["restored.mov", "restored.m4a"])
+        let saved = try JSONDecoder().decode(Cut.self, from: JSONEncoder().encode(cut))
+        precondition(saved == cut)
     }
     private static func comparisonAndGenerationRecovery() throws {
         let script = Script(title: "Intro", body: "First. Last.")

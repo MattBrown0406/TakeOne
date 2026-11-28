@@ -32,6 +32,11 @@ struct CloudManifest: Codable {
         }
     }
     private static func valid(_ clip: Segment) -> Bool {
+        if let audio = clip.polishedAudio {
+            guard abs(audio.origin) < Double(Int32.max), audio.originalLevel.isFinite, audio.originalLevel >= 0,
+                  audio.processedLevel.isFinite, audio.processedLevel >= 0,
+                  audio.speech.allSatisfy({ $0.start.isFinite && $0.end > $0.start && abs($0.end) < Double(Int32.max) }) else { return false }
+        }
         let framing = Array((clip.formats ?? [:]).values) + [clip.framing ?? Framing()]
         let style = clip.subtitleStyle ?? SubtitleStyle()
         let overlays = (clip.cutaways ?? []).sorted { $0.start < $1.start }

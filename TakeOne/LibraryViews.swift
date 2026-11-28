@@ -5,6 +5,7 @@ import PhotosUI
 struct ScriptsView: View {
     @EnvironmentObject var library: Library
     let record: () -> Void
+    @State private var timed: Script?
     @State private var comparing: Script?
     @State private var rehearsal: Script?
     @State private var editing: Script?
@@ -23,6 +24,7 @@ struct ScriptsView: View {
                                 Spacer()
                                 if library.catalog.selected == script.id { Label("On prompter", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(Color.lime) }
                                 Menu {
+                                    Button("Timed rehearsal") { timed = script }
                                     Button("Compare takes") { comparing = script }
                                     Button("Edit script") { editing = script }
                                     Button("Duplicate") {
@@ -49,6 +51,7 @@ struct ScriptsView: View {
                 }.padding(.horizontal, 16)
             }
         }.sheet(item: $editing) { ScriptForm(initial: $0, onSave: { _ in }) }
+            .sheet(item: $timed) { TimedRehearsal(script: $0) }
             .sheet(item: $comparing) { TakeComparison(script: $0) }
             .fullScreenCover(item: $rehearsal) { RehearsalView(script: $0) }
             .alert("Delete this script?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {

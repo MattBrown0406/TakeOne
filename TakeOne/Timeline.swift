@@ -57,11 +57,19 @@ struct Timeline {
             let enter = mediaTime(cut.overlap(after: i - 1))
             let exit = mediaTime(cut.overlap(after: i))
             let tail = CMTimeAdd(cursor, length)
-            if let sound = try await asset.loadTracks(withMediaType: .audio).first {
+            let audioAsset = clip.polishedAudio.map { AVURLAsset(url: Vault.url($0.file)) } ?? asset
+            let sound = try await audioAsset.loadTracks(withMediaType: .audio).first
+            if clip.polishedAudio != nil && sound == nil { throw StudioError("The polished audio file is unavailable.") }
+            if let sound {
                 let soundRange = try await sound.load(.timeRange)
-                let available = CMTimeRangeGetIntersection(range, otherRange: soundRange)
+                let requested: CMTimeRange
+                if let polished = clip.polishedAudio {
+                    let start = CMTimeAdd(soundRange.start, mediaTime(clip.start - polished.origin))
+                    requested = CMTimeRange(start: start, duration: range.duration)
+                } else { requested = range }
+                let available = CMTimeRangeGetIntersection(requested, otherRange: soundRange)
                 if available.isValid, available.duration > .zero {
-                    let offset = mediaTime(CMTimeSubtract(available.start, range.start).seconds / clip.rate)
+                    let offset = mediaTime(CMTimeSubtract(available.start, requested.start).seconds / clip.rate)
                     let at = CMTimeAdd(cursor, offset)
                     try sounds[lane].insertTimeRange(available, of: sound, at: at)
                     sounds[lane].scaleTimeRange(CMTimeRange(start: at, duration: available.duration), toDuration: mediaTime(available.duration.seconds / clip.rate))
@@ -154,6 +162,13 @@ struct Timeline {
             }
             let musicParams = AVMutableAudioMixInputParameters(track: musicTrack)
             musicParams.setVolume(Float(cut.musicVolume), at: .zero)
+            for span in cut.duckingSpans {
+                let normal = Float(cut.musicVolume), lowered = normal * 0.25
+                let attack = min(0.10, (span.end - span.start) / 3)
+                let release = min(0.16, (span.end - span.start) / 3)
+                musicParams.setVolumeRamp(fromStartVolume: normal, toEndVolume: lowered, timeRange: CMTimeRange(start: mediaTime(span.start), duration: mediaTime(attack)))
+                musicParams.setVolumeRamp(fromStartVolume: lowered, toEndVolume: normal, timeRange: CMTimeRange(start: mediaTime(span.end - release), duration: mediaTime(release)))
+            }
             params.append(musicParams)
         }
         video.instructions = instructions

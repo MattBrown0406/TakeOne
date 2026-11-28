@@ -274,7 +274,7 @@ struct InspectorStill: View {
                     let cropped = FrameLayer.crop(input, to: bounds, framing: tracked)
                     let graded = FrameRenderer().apply(request.grade, to: cropped)
                     let titled = FrameLayer.caption(request.caption, size: bounds.size)?.composited(over: graded) ?? graded
-                    let result = FrameLayer.caption(request.cue?.text ?? "", size: bounds.size, styling: request.styling)?.composited(over: titled) ?? titled
+                    let result = FrameLayer.caption(request.cue?.displayText ?? "", size: bounds.size, styling: request.styling, highlight: request.styling.highlightWords == true ? request.cue?.highlightedRange(at: request.time) : nil)?.composited(over: titled) ?? titled
                     return FrameRenderer.context.createCGImage(result, from: bounds)
                 }.value
                 try Task.checkCancellation()

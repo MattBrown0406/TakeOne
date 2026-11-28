@@ -52,8 +52,9 @@ enum ContentAnalysis {
                 if let current = phrase, start - current.end > 0.55 || finish - current.start > 3.6 || current.text.count + word.substring.count > 48 {
                     cues.append(current); phrase = nil
                 }
-                if phrase == nil { phrase = Subtitle(start: start, end: finish, text: word.substring) }
-                else { phrase?.end = finish; phrase?.text += " " + word.substring }
+                let timing = TimedWord(text: word.substring, start: start, end: finish)
+                if phrase == nil { phrase = Subtitle(start: start, end: finish, text: word.substring, words: [timing]) }
+                else { phrase?.end = finish; phrase?.text += " " + word.substring; phrase?.words?.append(timing) }
             }
             if let phrase { cues.append(phrase) }
             at = stop

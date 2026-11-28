@@ -12,6 +12,8 @@ enum RenderChecks {
         try await makeMovie(first, red: true)
         try await makeMovie(second, red: false)
         try await addTone(to: first)
+        try await creatorTools(first)
+        if ProcessInfo.processInfo.environment["TAKEONE_CREATOR_CHECK"] == "1" { return }
         let still = try Vault.newURL(ext: "png")
         defer { try? FileManager.default.removeItem(at: still) }
         try swatch(.yellow).write(to: still)
@@ -78,6 +80,46 @@ enum RenderChecks {
             }
             print("Passed real MP4 export, subtitle pixels and " + style.rawValue)
         }
+    }
+
+    private static func creatorTools(_ source: URL) async throws {
+        var clip = try await inspectMovie(source).0
+        guard let (track, staged) = try await DialogueProcessor.process(clip) else { throw StudioError("Missing processed narration") }
+        defer { withExtendedLifetime(staged) {} }
+        precondition(track.originalLevel > 0 && track.processedLevel > 0 && !track.speech.isEmpty)
+        clip.polishedAudio = track
+        clip.end = 0.6
+        clip.subtitleStyle = SubtitleStyle(rgb: 0x00ff00, highlightWords: true)
+        clip.subtitles = [Subtitle(start: 0, end: 0.4, text: "Hello there", words: [
+            TimedWord(text: "Hello", start: 0, end: 0.2), TimedWord(text: "there", start: 0.2, end: 0.4)
+        ], translation: "Bonjour")]
+        let cut = Cut(name: "Dialogue and titles", clips: [clip], shape: .vertical, definition: .hd, music: clip.file)
+        let timeline = try await Timeline.build(cut, preview: true)
+        var hasProcessedTrack = false
+        for lane in try await timeline.asset.loadTracks(withMediaType: .audio) {
+            for segment in try await lane.load(.segments) {
+                if (segment as? AVCompositionTrackSegment)?.sourceURL?.lastPathComponent == track.file { hasProcessedTrack = true }
+            }
+        }
+        precondition(hasProcessedTrack && !cut.duckingSpans.isEmpty)
+        guard let music = timeline.mix.inputParameters.last else { throw StudioError("Missing music mix") }
+        var start: Float = 0, end: Float = 0, range = CMTimeRange.zero
+        precondition(music.getVolumeRamp(for: mediaTime(0.05), startVolume: &start, endVolume: &end, timeRange: &range))
+        precondition(start > end && end > 0)
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        defer { try? FileManager.default.removeItem(at: output) }
+        let writer = AVAssetExportSession(asset: timeline.asset, presetName: AVAssetExportPresetHighestQuality)!
+        writer.outputURL = output; writer.outputFileType = .mp4; writer.videoComposition = timeline.video; writer.audioMix = timeline.mix
+        await writer.export()
+        guard writer.status == .completed else { throw writer.error ?? StudioError("Polished export failed") }
+        let reader = AVAssetImageGenerator(asset: AVURLAsset(url: output))
+        reader.maximumSize = CGSize(width: 360, height: 640)
+        reader.requestedTimeToleranceBefore = .zero; reader.requestedTimeToleranceAfter = .zero
+        let active = try await pixels(reader, time: 0.1)
+        let silent = try await pixels(reader, time: 0.5)
+        precondition(active.yellowPixels > 10 && active.greenPixels > 20 && silent.yellowPixels < 5)
+        precondition(cut.srt().contains("Hello there\nBonjour"))
+        print("Verified processed speech, music ducking, bilingual subtitles and word highlights in an encoded MP4.")
     }
 
     @MainActor private static func restoredScripts() throws {
@@ -168,7 +210,7 @@ enum RenderChecks {
     }
 
     private typealias Pixel = (UInt8, UInt8, UInt8)
-    private static func pixels(_ generator: AVAssetImageGenerator, time: Double) async throws -> (left: Pixel, right: Pixel, greenPixels: Int, logoOnRight: Int) {
+    private static func pixels(_ generator: AVAssetImageGenerator, time: Double) async throws -> (left: Pixel, right: Pixel, greenPixels: Int, logoOnRight: Int, yellowPixels: Int) {
         let image = try await generator.image(at: mediaTime(time)).image
         let w = image.width, h = image.height
         var bytes = [UInt8](repeating: 0, count: w * h * 4)
@@ -180,7 +222,9 @@ enum RenderChecks {
             for i in stride(from: 0, to: raw.count, by: 4) where raw[i+1] > 140 && raw[i] < 110 && raw[i+2] < 110 { green += 1 }
             var logo = 0
             for i in stride(from: 0, to: raw.count, by: 4) where (i / 4) % w > w / 2 && raw[i] > 160 && raw[i+1] < 100 && raw[i+2] > 160 { logo += 1 }
-            return (color(w / 4), color(3 * w / 4), green, logo)
+            var yellow = 0
+            for i in stride(from: 0, to: raw.count, by: 4) where raw[i] > 170 && raw[i+1] > 150 && raw[i+2] < 100 { yellow += 1 }
+            return (color(w / 4), color(3 * w / 4), green, logo, yellow)
         }
     }
 }
