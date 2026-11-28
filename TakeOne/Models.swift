@@ -83,14 +83,59 @@ struct Subtitle: Identifiable, Codable, Equatable {
         guard let translation, !translation.isEmpty else { return text }
         return text + "\n" + translation
     }
+    var hasRecordedWordTiming: Bool {
+        guard let words, !words.isEmpty else { return false }
+        return words.map(\.text).joined(separator: " ").split(whereSeparator: { $0.isWhitespace })
+            == text.split(whereSeparator: { $0.isWhitespace })
+    }
     var timedWords: [TimedWord] {
-        if let words, !words.isEmpty, words.map(\.text).joined(separator: " ") == text { return words }
+        if hasRecordedWordTiming, let words { return words }
         let parts = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         return parts.enumerated().map { i, word in
             let step = (end - start) / Double(parts.count)
             return TimedWord(text: word, start: start + Double(i) * step, end: start + Double(i + 1) * step)
         }
     }
+    mutating func correctText(using regex: NSRegularExpression, replacement: String) {
+        let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        guard !matches.isEmpty else { return }
+        var timing = hasRecordedWordTiming ? words : nil
+        // Work backwards so edits to later occurrences preserve the remaining UTF-16 offsets.
+        for match in matches.reversed() {
+            let source = text as NSString
+            if var aligned = timing {
+                var offset = 0, affected: [Int] = []
+                var start = 0, end = 0
+                for (i, word) in aligned.enumerated() {
+                    let span = source.range(of: word.text, options: .literal, range: NSRange(location: offset, length: source.length - offset))
+                    guard span.location != NSNotFound else { break }
+                    offset = NSMaxRange(span)
+                    if NSIntersectionRange(span, match.range).length > 0 {
+                        if affected.isEmpty { start = span.location }
+                        end = offset; affected.append(i)
+                    }
+                }
+                if let a = affected.first, let b = affected.last, start <= match.range.location, end >= NSMaxRange(match.range) {
+                    let group = source.substring(with: NSRange(location: start, length: end - start)) as NSString
+                    let local = NSRange(location: match.range.location - start, length: match.range.length)
+                    let parts = group.replacingCharacters(in: local, with: replacement).split(whereSeparator: { $0.isWhitespace })
+                    if parts.count == affected.count {
+                        for (index, part) in zip(affected, parts) { aligned[index].text = String(part) }
+                    } else {
+                        let lo = aligned[a].start, hi = aligned[b].end
+                        let step = (hi - lo) / Double(max(1, parts.count))
+                        aligned.replaceSubrange(a...b, with: parts.enumerated().map { i, part in
+                            TimedWord(text: String(part), start: lo + Double(i) * step, end: lo + Double(i + 1) * step)
+                        })
+                    }
+                    timing = aligned
+                } else { timing = nil }
+            }
+            text = source.replacingCharacters(in: match.range, with: replacement)
+        }
+        words = timing
+    }
+
     func highlightedRange(at time: Double) -> NSRange? {
         var offset = 0
         let string = text as NSString
@@ -196,6 +241,10 @@ struct Segment: Identifiable, Codable, Equatable {
     var caption = ""
     var volume: Double = 1
     var duration: Double { (end - start) / rate }
+    func isPlayable(from start: Double, to end: Double) -> Bool {
+        let scale = Double(Cut.timescale)
+        return (end * scale).rounded() > (start * scale).rounded() && ((end - start) / rate * scale).rounded() >= 1
+    }
 }
 
 struct Cut: Identifiable, Codable, Equatable {
@@ -257,11 +306,10 @@ struct Cut: Identifiable, Codable, Equatable {
         guard b > a else { return false }
         var pieces: [Segment] = []
         // Keep every playable remainder. Reject edits that leave less than half a timeline tick.
-        let scale = Double(Self.timescale) / old.rate
-        guard ((b - a) * scale).rounded() >= 1 else { return false }
+        guard old.isPlayable(from: a, to: b) else { return false }
         let leftLength = a - old.start, rightLength = old.end - b
-        guard leftLength == 0 || (leftLength * scale).rounded() >= 1,
-              rightLength == 0 || (rightLength * scale).rounded() >= 1 else { return false }
+        guard leftLength == 0 || old.isPlayable(from: old.start, to: a),
+              rightLength == 0 || old.isPlayable(from: b, to: old.end) else { return false }
         if leftLength > 0 { var left = old; left.end = a; left.join = nil; pieces.append(left) }
         if var insert = replacement { insert.id = UUID(); insert.join = nil; pieces.append(insert) }
         if rightLength > 0 { var right = old; right.start = b; right.id = UUID(); pieces.append(right) }
@@ -476,6 +524,7 @@ extension Cut {
             if i == d { bounds.insert(target.start) }
             let sorted = bounds.sorted()
             for (start, end) in zip(sorted, sorted.dropFirst()) {
+                guard clip.isPlayable(from: start, to: end) else { return false }
                 var piece = clip
                 if start != clip.start { piece.id = UUID() }
                 piece.start = start; piece.end = end
@@ -493,14 +542,20 @@ extension Cut {
     }
 
     func srt() -> String {
-        func stamp(_ seconds: Double) -> String {
-            let ms = Int((max(0, seconds) * 1000).rounded())
-            return String(format: "%02d:%02d:%02d,%03d", ms / 3600000, ms / 60000 % 60, ms / 1000 % 60, ms % 1000)
+        func stamp(_ ms: Int) -> String {
+            String(format: "%02d:%02d:%02d,%03d", ms / 3600000, ms / 60000 % 60, ms / 1000 % 60, ms % 1000)
         }
         let ordered = transcript.sorted { $0.timelineTime($0.start) < $1.timelineTime($1.start) }
-        return ordered.enumerated().map { index, line in
-            "\(index + 1)\n\(stamp(line.timelineTime(line.start))) --> \(stamp(line.timelineTime(line.end)))\n\(line.cue.displayText)\n"
-        }.joined(separator: "\n")
+        var entries = [String]()
+        for line in ordered {
+            let body = line.cue.displayText.components(separatedBy: .newlines)
+                .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.joined(separator: "\n")
+            guard !body.isEmpty else { continue }
+            let start = Int((line.timelineTime(line.start) * 1000).rounded())
+            let end = max(start + 1, Int((line.timelineTime(line.end) * 1000).rounded()))
+            entries.append("\(entries.count + 1)\n\(stamp(start)) --> \(stamp(end))\n\(body)\n")
+        }
+        return entries.joined(separator: "\n")
     }
 
     mutating func correctTranscript(_ original: String, to replacement: String) {
@@ -513,11 +568,7 @@ extension Cut {
         for i in clips.indices {
             guard var cues = clips[i].subtitles else { continue }
             for j in cues.indices {
-                let next = corrected(cues[j].text)
-                if next != cues[j].text {
-                    cues[j].text = next
-                    cues[j].words = cues[j].words?.map { var word = $0; word.text = corrected(word.text); return word }
-                }
+                cues[j].correctText(using: regex, replacement: replacement)
                 if let second = cues[j].translation { cues[j].translation = corrected(second) }
             }
             clips[i].subtitles = cues
@@ -543,6 +594,33 @@ extension Cut {
             } else { merged.append(span) }
         }
         return merged
+    }
+}
+
+struct RehearsalProgress {
+    private(set) var line = 0
+    private(set) var starts: [Int: Double] = [0: 0]
+
+    static func lineOffsets(_ lines: [String], in script: String) -> [Int] {
+        let source = script as NSString
+        var end = 0, result: [Int] = []
+        for line in lines {
+            let range = source.range(of: line, options: .literal, range: NSRange(location: end, length: source.length - end))
+            guard range.location != NSNotFound else { break }
+            result.append(range.location)
+            end = NSMaxRange(range)
+        }
+        return result
+    }
+    mutating func advance(to next: Int, at seconds: Double) {
+        guard next > line else { return }
+        line = next; starts[next] = seconds
+    }
+    mutating func heard(offset: Int, lineOffsets: [Int], at seconds: Double) {
+        if let next = lineOffsets.lastIndex(where: { $0 <= offset }) { advance(to: next, at: seconds) }
+    }
+    mutating func finish(at seconds: Double, lineCount: Int, interrupted: Bool) {
+        if !interrupted && line == lineCount - 1 { advance(to: lineCount, at: seconds) }
     }
 }
 

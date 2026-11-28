@@ -12,6 +12,10 @@ struct AudioPolishDesk: View {
     @State private var comparingOriginal = false
     @State private var operation: Task<Void, Never>?
     @State private var player = AVPlayer()
+    init(cut: Cut, apply: @escaping (Cut) -> Bool) {
+        self.cut = cut; self.apply = apply
+        _proposed = State(initialValue: cut.clips.contains { $0.polishedAudio != nil } ? cut : nil)
+    }
     private var raw: Cut {
         var value = cut
         for i in value.clips.indices { value.clips[i].polishedAudio = nil }
@@ -42,7 +46,6 @@ struct AudioPolishDesk: View {
                 }
             }.navigationTitle("Audio polish").toolbar { Button("Close") { dismiss() } }
         }
-        .onAppear { if cut.clips.contains(where: { $0.polishedAudio != nil }) { proposed = cut } }
         .task(id: PreviewKey(cut: proposed, original: comparingOriginal)) {
             guard let proposed else { return }
             let time = max(0, player.currentTime().seconds), playing = player.rate > 0

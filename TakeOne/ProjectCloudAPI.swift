@@ -11,7 +11,7 @@ struct CloudSession: Codable {
     let expires_at: Double
 }
 
-struct CloudManifest: Codable {
+struct CloudManifest: Codable, Equatable {
     let cut: Cut
     let sources: [String: String]
     let renders: [String: String]
@@ -164,13 +164,17 @@ actor ProjectCloudAPI {
     }
 
     func manifest(_ version: CloudVersion) async throws -> CloudManifest {
+        try await storedManifest(id: version.id, finished: version.stage == "finished")
+    }
+
+    private func storedManifest(id: UUID, finished: Bool) async throws -> CloudManifest {
         struct Row: Decodable { let manifest: CloudManifest }
-        let req = request("rest/v1/takeone_versions", "GET", query: [.init(name: "id", value: "eq." + version.id.uuidString),
+        let req = request("rest/v1/takeone_versions", "GET", query: [.init(name: "id", value: "eq." + id.uuidString),
                                                                        .init(name: "select", value: "manifest")])
         let (data, response) = try await network.data(for: authorized(req))
         _ = try validated(response, data: data)
         guard let manifest = try JSONDecoder().decode([Row].self, from: data).first?.manifest else { throw StudioError("This version is unavailable.") }
-        try manifest.validate(finished: version.stage == "finished")
+        try manifest.validate(finished: finished)
         return manifest
     }
 
@@ -178,13 +182,20 @@ actor ProjectCloudAPI {
         struct Row: Encodable { let id: UUID; let project_id: UUID; let name: String; let stage: String; let manifest: CloudManifest }
         let finished = !manifest.renders.isEmpty
         try manifest.validate(finished: finished)
-        var req = request("rest/v1/takeone_versions", "POST")
+        var req = request("rest/v1/takeone_versions", "POST", query: [.init(name: "select", value: "id")])
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("resolution=ignore-duplicates", forHTTPHeaderField: "Prefer")
+        req.setValue("resolution=ignore-duplicates,return=representation", forHTTPHeaderField: "Prefer")
         req.httpBody = try JSONEncoder().encode(Row(id: id, project_id: manifest.cut.id, name: manifest.cut.name,
                                                    stage: finished ? "finished" : "draft", manifest: manifest))
         let (data, response) = try await network.data(for: authorized(req))
         _ = try validated(response, data: data)
+        struct Inserted: Decodable { let id: UUID }
+        let inserted = try JSONDecoder().decode([Inserted].self, from: data)
+        if inserted.isEmpty {
+            // A lost response can make an identical retry hit the immutable version ID.
+            let existing = try await storedManifest(id: id, finished: finished)
+            guard existing == manifest else { throw StudioError("A different backup already uses this version. Reopen cloud storage to save a new version.") }
+        }
     }
 
     private func objectName(_ digest: String) throws -> String {

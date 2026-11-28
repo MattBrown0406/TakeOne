@@ -9,16 +9,22 @@ struct TimedRehearsal: View {
     @State private var start: TimeInterval?
     @State private var elapsed = 0.0
     @State private var readTarget = 60
-    @State private var checkpoints: [Int: Double] = [:]
-    @State private var current = 0
+    @State private var progress = RehearsalProgress()
+    private var current: Int { progress.line }
     @State private var finished = false
     @State private var preparing = false
     @State private var attempt = 0
     @State private var worker: Task<Void, Never>?
-    private var lines: [String] { TakeLines.sentences(script.body) }
+    private let lines: [String]
+    private let lineOffsets: [Int]
+    init(script: Script) {
+        self.script = script
+        lines = TakeLines.sentences(script.body)
+        lineOffsets = RehearsalProgress.lineOffsets(lines, in: script.body)
+    }
     private var now: Double { ProcessInfo.processInfo.systemUptime }
     private var runtime: Double { start.map { max(0, now - $0) } ?? elapsed }
-    private var report: RehearsalReport { RehearsalReport(wordCount: script.words, targetSeconds: readTarget, elapsed: elapsed, starts: checkpoints) }
+    private var report: RehearsalReport { RehearsalReport(wordCount: script.words, targetSeconds: readTarget, elapsed: elapsed, starts: progress.starts) }
 
     var body: some View {
         NavigationStack {
@@ -67,17 +73,9 @@ struct TimedRehearsal: View {
         }
         .onChange(of: voice.offset) { _, position in
             guard start != nil, let position else { return }
-            let source = script.body as NSString
-            var offset = 0
-            for (i, line) in lines.enumerated() {
-                let range = source.range(of: line, options: [], range: NSRange(location: offset, length: source.length - offset))
-                guard range.location != NSNotFound else { break }
-                if range.location > position { break }
-                if i > current { advance(to: i) }
-                offset = NSMaxRange(range)
-            }
+            progress.heard(offset: position, lineOffsets: lineOffsets, at: runtime)
         }
-        .onChange(of: scene) { _, value in if value == .background { if start != nil { finish() }; cancelVoice() } }
+        .onChange(of: scene) { _, value in if value == .background { if start != nil { finish(interrupted: true) } else { cancelVoice() } } }
         .onDisappear { cancelVoice() }
     }
 
@@ -86,7 +84,7 @@ struct TimedRehearsal: View {
     }
     private func begin(useVoice: Bool) {
         guard !lines.isEmpty else { return }
-        cancelVoice(); readTarget = target; elapsed = 0; finished = false; current = 0; checkpoints = [0: 0]
+        cancelVoice(); readTarget = target; elapsed = 0; finished = false; progress = RehearsalProgress()
         voice.message = ""; attempt += 1
         guard useVoice else { start = now; return }
         preparing = true
@@ -98,12 +96,12 @@ struct TimedRehearsal: View {
     }
     private func advance(to next: Int) {
         guard start != nil, next > current else { return }
-        checkpoints[next] = runtime; current = next
+        progress.advance(to: next, at: runtime)
         if next >= lines.count { finish() }
     }
-    private func finish() {
+    private func finish(interrupted: Bool = false) {
         elapsed = runtime
-        if current == lines.count - 1 { checkpoints[lines.count] = elapsed; current = lines.count }
+        progress.finish(at: elapsed, lineCount: lines.count, interrupted: interrupted)
         start = nil; finished = true; cancelVoice()
     }
     private func cancelVoice() { worker?.cancel(); preparing = false; voice.stop() }

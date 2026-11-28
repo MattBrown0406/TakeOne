@@ -4,6 +4,8 @@ enum CreativeChecks {
     static func run() throws {
         try production()
         try transcriptEditing()
+        transcriptEdgeCases()
+        rehearsalTracking()
         try comparisonAndGenerationRecovery()
         try stagedFileOwnership()
         try providers()
@@ -49,6 +51,48 @@ enum CreativeChecks {
         let saved = try JSONDecoder().decode(Cut.self, from: JSONEncoder().encode(cut))
         precondition(saved == cut)
     }
+    private static func transcriptEdgeCases() {
+        let text = "🎬 Say Bay Reed today"
+        let words = [("🎬", 0.0, 0.1), ("Say", 0.2, 0.4), ("Bay", 1.0, 1.2), ("Reed", 2.0, 2.2), ("today", 5.0, 6.0)].map {
+            TimedWord(text: $0.0, start: $0.1, end: $0.2)
+        }
+        var clip = Segment(file: "take.mov", sourceDuration: 8, end: 8)
+        clip.subtitles = [Subtitle(start: 0, end: 6, text: text, words: words)]
+        var cut = Cut(name: "Correction", clips: [clip], shape: .vertical, definition: .hd)
+        cut.correctTranscript("Bay Reed", to: "Baye Reid")
+        var cue = cut.transcript[0].cue
+        precondition(cue.hasRecordedWordTiming && cue.timedWords.map(\.start) == words.map(\.start))
+        precondition(cue.highlightedRange(at: 2.1) == (cue.text as NSString).range(of: "Reid"))
+        cut.correctTranscript("Baye Reid", to: "Baird")
+        cue = cut.transcript[0].cue
+        precondition(cue.timedWords[2] == TimedWord(text: "Baird", start: 1, end: 2.2))
+        precondition(cue.timedWords.last == words.last)
+
+        clip.subtitles = [Subtitle(start: 0.000001, end: 0.5, text: "First"), Subtitle(start: 2, end: 3, text: "Second")]
+        cut.clips = [clip]
+        let rows = cut.transcript, before = cut
+        precondition(!cut.moveTranscript(rows[1], through: rows[1], before: rows[0]) && cut == before)
+        clip.subtitles = [Subtitle(start: 0, end: 0.2, text: " "), Subtitle(start: 2, end: 2.0002, text: "One\r\n  \r\nTwo", translation: "Deux")]
+        cut.clips = [clip]
+        precondition(cut.srt() == "1\n00:00:02,000 --> 00:00:02,001\nOne\nTwo\nDeux\n")
+    }
+
+    private static func rehearsalTracking() {
+        let script = "🎬 Start.\nRepeat! Repeat! Finish."
+        let lines = TakeLines.sentences(script)
+        let offsets = RehearsalProgress.lineOffsets(lines, in: script)
+        precondition(offsets.count == 4 && offsets[1] < offsets[2])
+        var read = RehearsalProgress()
+        read.heard(offset: offsets[2], lineOffsets: offsets, at: 6)
+        read.heard(offset: offsets[1], lineOffsets: offsets, at: 7)
+        precondition(read.line == 2 && read.starts == [0: 0, 2: 6])
+        read.heard(offset: offsets[3], lineOffsets: offsets, at: 9)
+        read.finish(at: 10, lineCount: 4, interrupted: true)
+        precondition(read.line == 3 && read.starts[4] == nil)
+        read.finish(at: 12, lineCount: 4, interrupted: false)
+        precondition(read.line == 4 && read.starts[4] == 12)
+    }
+
     private static func comparisonAndGenerationRecovery() throws {
         let script = Script(title: "Intro", body: "First. Last.")
         var head = Segment(file: "speech.mov", sourceDuration: 12, start: 1, end: 4)

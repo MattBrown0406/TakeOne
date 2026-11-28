@@ -89,7 +89,9 @@ struct TranscriptDesk: View {
 
     private var editingSection: some View {
         Section("Transcript") {
-            ForEach(rows) { row in
+            let lines = rows
+            let selectionIndex = lines.firstIndex { $0.id == selection }
+            ForEach(Array(lines.enumerated()), id: \.element.id) { index, row in
                 VStack(alignment: .leading) {
                     Button {
                         selection = row.id; through = nil; jump(row.timelineTime(row.start))
@@ -102,7 +104,7 @@ struct TranscriptDesk: View {
                     }
                     if let text = row.cue.translation, !text.isEmpty { Text(text).font(.caption) }
                     if row.id == selection {
-                        if row.cue.words == nil { Text("Word positions are estimated for this caption. Re-transcribe the clip for speech timing.").font(.caption) }
+                        if !row.cue.hasRecordedWordTiming { Text("Word positions are estimated for this caption. Re-transcribe the clip for speech timing.").font(.caption) }
                         ScrollView(.horizontal) {
                             HStack { ForEach(Array(row.cue.timedWords.enumerated()), id: \.offset) { _, word in
                                 if word.end > row.start && word.start < row.end {
@@ -119,7 +121,7 @@ struct TranscriptDesk: View {
                 }
                 .contextMenu {
                     Button("Select through this line") { through = row.id }
-                        .disabled(selected == nil || (selected.map { $0.timelineTime($0.start) } ?? 0) > row.timelineTime(row.start))
+                        .disabled(selectionIndex == nil || (selectionIndex ?? 0) > index)
                     if let selected, let last { Button("Move selection before this line") { _ = move(selected, through: last, before: row) } }
                 }
             }
@@ -185,7 +187,10 @@ struct TranscriptDesk: View {
 
     private func jump(_ time: Double) { if ready { player.pause(); player.seek(to: mediaTime(time), toleranceBefore: .zero, toleranceAfter: .zero) } }
     private func move(_ first: TranscriptLine, through last: TranscriptLine, before target: TranscriptLine) -> Bool {
-        guard draft.moveTranscript(first, through: last, before: target) else { return false }
+        guard draft.moveTranscript(first, through: last, before: target) else {
+            message = "Choose a destination outside the selected passage that leaves playable clips."
+            return false
+        }
         selection = nil; through = nil; return true
     }
     private func run(_ operation: @escaping @MainActor () async throws -> Void) {

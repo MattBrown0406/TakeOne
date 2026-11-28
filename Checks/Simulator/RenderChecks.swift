@@ -12,8 +12,12 @@ enum RenderChecks {
         try await makeMovie(first, red: true)
         try await makeMovie(second, red: false)
         try await addTone(to: first)
-        try await creatorTools(first)
-        if ProcessInfo.processInfo.environment["TAKEONE_CREATOR_CHECK"] == "1" { return }
+        let env = ProcessInfo.processInfo.environment
+        let selected = env["TAKEONE_RENDER_CASE"] ?? (env["TAKEONE_CREATOR_CHECK"] == "1" ? "Creator" : nil)
+        if selected == nil || selected == "Creator" { try await creatorTools(first) }
+        if selected == nil || selected == "4K" { try await horizontalExport(first) }
+        if selected == "Creator" || selected == "4K" { return }
+        if let selected { precondition(TransitionStyle(rawValue: selected) != nil, "Unknown transition") }
         let still = try Vault.newURL(ext: "png")
         defer { try? FileManager.default.removeItem(at: still) }
         try swatch(.yellow).write(to: still)
@@ -21,7 +25,7 @@ enum RenderChecks {
         let b = try await inspectMovie(second).0
         a.subtitles = [Subtitle(start: 0.2, end: 0.55, text: "Colored subtitle")]
         a.subtitleStyle = SubtitleStyle(font: .editorial, rgb: 0x00ff00, scale: 1.5, baseline: 0.25)
-        for style in TransitionStyle.allCases {
+        for style in TransitionStyle.allCases where selected == nil || selected == style.rawValue {
             a.join = Join(style: style, seconds: 0.4)
             var cut = Cut(name: "Rendering test", clips: [a, b], shape: .vertical, definition: .hd)
             if style == .cut {
@@ -80,6 +84,29 @@ enum RenderChecks {
             }
             print("Passed real MP4 export, subtitle pixels and " + style.rawValue)
         }
+    }
+
+    private static func horizontalExport(_ source: URL) async throws {
+        var clip = try await inspectMovie(source).0
+        clip.start = 0.2; clip.end = 0.4
+        let cut = Cut(name: "Landscape export", clips: [clip], shape: .horizontal, definition: .uhd)
+        let timeline = try await Timeline.build(cut)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard let export = AVAssetExportSession(asset: timeline.asset, presetName: AVAssetExportPresetHighestQuality) else {
+            throw StudioError("Missing 4K export preset")
+        }
+        export.videoComposition = timeline.video; export.audioMix = timeline.mix
+        export.outputURL = file; export.outputFileType = .mp4
+        await export.export()
+        guard export.status == .completed else { throw export.error ?? StudioError("Landscape export failed") }
+        let movie = AVURLAsset(url: file)
+        guard let video = try await movie.loadTracks(withMediaType: .video).first else { throw StudioError("Missing landscape video") }
+        let size = try await video.load(.naturalSize), fps = try await video.load(.nominalFrameRate)
+        let duration = try await movie.load(.duration).seconds
+        precondition(size == CGSize(width: 3840, height: 2160) && abs(fps - 30) < 0.1 && abs(duration - cut.duration) < 0.04,
+                     "Unexpected landscape export: \(size), \(fps) fps, \(duration) seconds")
+        print("Verified landscape 4K/30 MP4 export with trimmed footage.")
     }
 
     private static func creatorTools(_ source: URL) async throws {

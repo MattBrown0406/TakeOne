@@ -41,6 +41,12 @@ struct CloudChecks {
         let draft = CloudManifest(cut: cut, sources: sources, renders: [:])
         try await owner.publish(draft, id: draftID)
         try await owner.publish(draft, id: draftID)
+        var revision = cut
+        revision.name = "Later edit"
+        var rejectedConflict = false
+        do { try await owner.publish(CloudManifest(cut: revision, sources: sources, renders: [:]), id: draftID) }
+        catch { rejectedConflict = true }
+        try require(rejectedConflict, "A conflicting retry reported a successful backup")
         try await owner.publish(CloudManifest(cut: cut, sources: sources, renders: [FrameShape.horizontal.rawValue:digest]))
         let again = client()
         _ = try await again.authenticate(email: email, password: password, create: false)
