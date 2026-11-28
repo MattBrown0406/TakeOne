@@ -18,7 +18,7 @@ struct TranscriptDesk: View {
     @AppStorage("aiProvider") private var provider: AIProvider = .openAI
     @State private var draft: Cut
     let apply: (Cut) -> Bool
-    @StateObject private var playback = Playback()
+    @State private var player = AVPlayer()
     @State private var ready = false
     @State private var selection: TranscriptLine.ID?
     @State private var through: TranscriptLine.ID?
@@ -32,9 +32,11 @@ struct TranscriptDesk: View {
     @State private var busy = false
     @State private var work: Task<Void, Never>?
     @State private var indexed: [Cut] = []
+    @State private var searchScript: UUID?
     @State private var highlight = false
     init(cut: Cut, apply: @escaping (Cut) -> Bool) {
         _draft = State(initialValue: cut); self.apply = apply
+        _searchScript = State(initialValue: cut.recordedScript?.id)
         _highlight = State(initialValue: cut.clips.allSatisfy { $0.subtitleStyle?.highlightWords == true })
     }
     private var rows: [TranscriptLine] { draft.transcript }
@@ -65,18 +67,18 @@ struct TranscriptDesk: View {
             }
         }
         .task(id: draft) {
-            ready = false; let time = playback.time; playback.pause()
+            ready = false; let time = max(0, player.currentTime().seconds); player.pause()
             do {
                 let timeline = try await Timeline.build(draft, preview: true)
                 try Task.checkCancellation()
-                playback.player.replaceCurrentItem(with: timeline.playerItem()); playback.seek(min(time, draft.duration)); ready = true
+                player.replaceCurrentItem(with: timeline.playerItem()); player.seek(to: mediaTime(min(time, draft.duration)), toleranceBefore: .zero, toleranceAfter: .zero); ready = true
             } catch { if !Task.isCancelled { message = error.localizedDescription } }
         }
-        .onDisappear { work?.cancel(); playback.pause() }
+        .onDisappear { work?.cancel(); player.pause() }
     }
     private var previewSection: some View {
         Section {
-            VideoPlayer(player: playback.player).frame(height: 154)
+            VideoPlayer(player: player).frame(height: 154)
             Button("Transcribe missing lines on this device") { transcribe() }
             if !message.isEmpty { Text(message).font(.footnote) }
             if busy { ProgressView() }
@@ -133,7 +135,16 @@ struct TranscriptDesk: View {
     private var searchSection: some View {
         Section("Find a delivery") {
             TextField("Search words across takes", text: $search)
-            if draft.recordedScript != nil { Button("Transcribe linked takes for search") { indexTakes() } }
+            let scripts = library.catalog.cuts.compactMap(\.recordedScript).reduce(into: [Script]()) { result, script in
+                if !result.contains(where: { $0.id == script.id }) { result.append(script) }
+            }
+            if !scripts.isEmpty {
+                Picker("Take script", selection: $searchScript) {
+                    Text("Choose a script").tag(Optional<UUID>.none)
+                    ForEach(scripts) { Text($0.displayTitle).tag(Optional($0.id)) }
+                }.onChange(of: searchScript) { _, _ in indexed = [] }
+                Button("Transcribe linked takes for search") { indexTakes() }.disabled(searchScript == nil)
+            }
             if !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 let others = library.catalog.cuts.filter { $0.id != draft.id }
                 ForEach([draft] + others + indexed) { cut in
@@ -141,7 +152,7 @@ struct TranscriptDesk: View {
                         Button {
                             var clip = line.clip
                             clip.id = UUID(); clip.start = line.start; clip.end = line.end; clip.join = nil
-                            playback.pause()
+                            player.pause()
                             audition = Cut(name: cut.name, clips: [clip], shape: cut.shape, definition: cut.definition)
                         } label: { VStack(alignment: .leading) { Text(line.cue.text); Text(cut.name).font(.caption) } }
                     }
@@ -170,14 +181,14 @@ struct TranscriptDesk: View {
         }
     }
 
-    private func jump(_ time: Double) { if ready { playback.pause(); playback.seek(time) } }
+    private func jump(_ time: Double) { if ready { player.pause(); player.seek(to: mediaTime(time), toleranceBefore: .zero, toleranceAfter: .zero) } }
     private func move(_ first: TranscriptLine, through last: TranscriptLine, before target: TranscriptLine) -> Bool {
         guard draft.moveTranscript(first, through: last, before: target) else { return false }
         selection = nil; through = nil; return true
     }
     private func run(_ operation: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
-        busy = true; message = ""; playback.pause()
+        busy = true; message = ""; player.pause()
         work = Task { @MainActor in
             defer { busy = false }
             do { try await operation() } catch { if !Task.isCancelled { message = error.localizedDescription } }
@@ -199,7 +210,7 @@ struct TranscriptDesk: View {
         }
     }
     private func indexTakes() {
-        guard let script = draft.recordedScript else { return }
+        guard let script = library.catalog.cuts.compactMap(\.recordedScript).first(where: { $0.id == searchScript }) else { return }
         run {
             var found: [Cut] = [], skipped = 0
             for take in TakeRange.recordings(for: script, in: library.catalog.cuts) {

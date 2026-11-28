@@ -18,7 +18,7 @@ struct TimedRehearsal: View {
     private var lines: [String] { TakeLines.sentences(script.body) }
     private var now: Double { ProcessInfo.processInfo.systemUptime }
     private var runtime: Double { start.map { max(0, now - $0) } ?? elapsed }
-    private var targetPace: Double { Double(script.words * 60) / Double(max(1, readTarget)) }
+    private var report: RehearsalReport { RehearsalReport(wordCount: script.words, targetSeconds: readTarget, elapsed: elapsed, starts: checkpoints) }
 
     var body: some View {
         NavigationStack {
@@ -46,7 +46,7 @@ struct TimedRehearsal: View {
                         Text(abs(delta) < 0.5 ? "On target" : String(format: "%.1f seconds %@", abs(delta), delta > 0 ? "over target" : "under target"))
                         if current < lines.count { Text("Stopped on line \(min(current + 1, lines.count)) of \(lines.count).") }
                         if delta > 0, current == lines.count, let longest = lines.indices.max(by: { (duration($0) ?? 0) < (duration($1) ?? 0) }), duration(longest) != nil {
-                            let trim = Int(ceil(Double(script.words) * delta / max(0.1, elapsed)))
+                            let trim = report.wordsToTrim
                             Text("Try cutting about \(trim) words across the script. Start with line \(longest + 1), your longest measured delivery.")
                         }
                     }
@@ -57,7 +57,7 @@ struct TimedRehearsal: View {
                             Text(lines[i]).foregroundStyle(start != nil && i == current ? Color.lime : .primary)
                             if finished, let seconds = duration(i), seconds > 0 {
                                 let pace = Double(lines[i].split(whereSeparator: { $0.isWhitespace }).count) * 60 / seconds
-                                Text(String(format: "%.1f s · %.0f wpm", seconds, pace) + (pace > targetPace * 1.25 ? " · Faster than target pace" : "")).font(.caption)
+                                Text(String(format: "%.1f s · %.0f wpm", seconds, pace) + (pace > report.targetPace * 1.25 ? " · Faster than target pace" : "")).font(.caption)
                             }
                         }.id(i)
                     }
@@ -82,8 +82,7 @@ struct TimedRehearsal: View {
     }
 
     private func duration(_ line: Int) -> Double? {
-        guard let a = checkpoints[line], let b = checkpoints[line + 1] else { return nil }
-        return b - a
+        report.lineDuration(line)
     }
     private func begin(useVoice: Bool) {
         guard !lines.isEmpty else { return }

@@ -147,15 +147,20 @@ enum RenderChecks {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let sound = directory.appendingPathComponent("tone.m4a")
-        let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
+        let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
         do {
             let file = try AVAudioFile(forWriting: sound, settings: [
                 AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: format.sampleRate,
-                AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 96_000
+                AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 128_000
             ])
-            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 52_920)!
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 57_600)!
             buffer.frameLength = buffer.frameCapacity
-            for i in 0..<Int(buffer.frameLength) { buffer.floatChannelData![0][i] = 0.15 * Float(sin(Double(i) * 0.06)) }
+            for i in 0..<Int(buffer.frameLength) {
+                let amplitude: Float = i < 28_800 ? 0.15 : 0.008
+                let sample = amplitude * Float(sin(Double(i) * 0.06))
+                buffer.floatChannelData![0][i] = sample
+                buffer.floatChannelData![1][i] = sample
+            }
             try file.write(from: buffer)
         }
         let combined = AVMutableComposition()

@@ -11,7 +11,7 @@ struct AudioPolishDesk: View {
     @State private var busy = false
     @State private var comparingOriginal = false
     @State private var operation: Task<Void, Never>?
-    @StateObject private var playback = Playback()
+    @State private var player = AVPlayer()
     private var raw: Cut {
         var value = cut
         for i in value.clips.indices { value.clips[i].polishedAudio = nil }
@@ -31,7 +31,7 @@ struct AudioPolishDesk: View {
                         Picker("Hear", selection: $comparingOriginal) {
                             Text("Original").tag(true); Text("Polished").tag(false)
                         }.pickerStyle(.segmented)
-                        VideoPlayer(player: playback.player).frame(height: 170)
+                        VideoPlayer(player: player).frame(height: 170)
                         Button("Apply polished audio") {
                             if apply(proposed) { media.forEach { $0.keep() }; dismiss() }
                         }.disabled(busy)
@@ -45,8 +45,8 @@ struct AudioPolishDesk: View {
         .onAppear { if cut.clips.contains(where: { $0.polishedAudio != nil }) { proposed = cut } }
         .task(id: PreviewKey(cut: proposed, original: comparingOriginal)) {
             guard let proposed else { return }
-            let time = playback.time, playing = playback.player.rate > 0
-            playback.pause()
+            let time = max(0, player.currentTime().seconds), playing = player.rate > 0
+            player.pause()
             do {
                 let timeline = try await Timeline.build(comparingOriginal ? raw : proposed, preview: true)
                 try Task.checkCancellation()
@@ -57,17 +57,17 @@ struct AudioPolishDesk: View {
                 }
                 let original = sqrt(levels.reduce(0) { $0 + $1.0 }), polished = sqrt(levels.reduce(0) { $0 + $1.1 })
                 let level = comparingOriginal ? original : polished
-                playback.player.volume = Float(level > 0 ? min(original, polished) / level : 1)
-                playback.player.replaceCurrentItem(with: timeline.playerItem()); playback.seek(time)
-                if playing { playback.play() }
+                player.volume = Float(level > 0 ? min(original, polished) / level : 1)
+                player.replaceCurrentItem(with: timeline.playerItem()); player.seek(to: mediaTime(time), toleranceBefore: .zero, toleranceAfter: .zero)
+                if playing { player.play() }
             } catch { if !Task.isCancelled { progress = error.localizedDescription } }
         }
-        .onDisappear { operation?.cancel(); playback.pause() }
+        .onDisappear { operation?.cancel(); player.pause() }
     }
     private struct PreviewKey: Equatable { let cut: Cut?; let original: Bool }
     private func generate() {
         guard !busy else { return }
-        playback.pause(); busy = true
+        player.pause(); busy = true
         operation = Task {
             defer { busy = false }
             do {

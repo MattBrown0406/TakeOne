@@ -13,6 +13,8 @@ enum CreativeChecks {
         randomizedTimeline()
     }
     private static func transcriptEditing() throws {
+        let report = RehearsalReport(wordCount: 100, targetSeconds: 60, elapsed: 80, starts: [0: 0, 1: 12, 3: 80])
+        precondition(report.wordsToTrim == 25 && report.targetPace == 100 && report.lineDuration(0) == 12 && report.lineDuration(1) == nil)
         let intro = Subtitle(start: 0, end: 1, text: "Say Finn Finn", words: [
             TimedWord(text: "Say", start: 0, end: 0.2),
             TimedWord(text: "Finn", start: 0.3, end: 0.5),

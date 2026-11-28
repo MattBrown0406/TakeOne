@@ -545,3 +545,19 @@ extension Cut {
         return merged
     }
 }
+
+struct RehearsalReport {
+    let wordCount: Int
+    let targetSeconds: Int
+    let elapsed: Double
+    let starts: [Int: Double]
+    var targetPace: Double { Double(wordCount) * 60 / Double(max(1, targetSeconds)) }
+    var wordsToTrim: Int {
+        guard elapsed.isFinite, elapsed > Double(targetSeconds) else { return 0 }
+        return min(wordCount, Int(ceil(Double(wordCount) * (elapsed - Double(targetSeconds)) / elapsed)))
+    }
+    func lineDuration(_ index: Int) -> Double? {
+        guard let a = starts[index], let b = starts[index + 1], b > a else { return nil }
+        return b - a
+    }
+}
