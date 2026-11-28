@@ -71,7 +71,9 @@ struct TranscriptDesk: View {
             do {
                 let timeline = try await Timeline.build(draft, preview: true)
                 try Task.checkCancellation()
-                player.replaceCurrentItem(with: timeline.playerItem()); player.seek(to: mediaTime(min(time, draft.duration)), toleranceBefore: .zero, toleranceAfter: .zero); ready = true
+                player.replaceCurrentItem(with: timeline.playerItem())
+                await player.seek(to: mediaTime(min(time, draft.duration)), toleranceBefore: .zero, toleranceAfter: .zero)
+                try Task.checkCancellation(); ready = true
             } catch { if !Task.isCancelled { message = error.localizedDescription } }
         }
         .onDisappear { work?.cancel(); player.pause() }

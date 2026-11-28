@@ -58,7 +58,9 @@ struct AudioPolishDesk: View {
                 let original = sqrt(levels.reduce(0) { $0 + $1.0 }), polished = sqrt(levels.reduce(0) { $0 + $1.1 })
                 let level = comparingOriginal ? original : polished
                 player.volume = Float(level > 0 ? min(original, polished) / level : 1)
-                player.replaceCurrentItem(with: timeline.playerItem()); player.seek(to: mediaTime(time), toleranceBefore: .zero, toleranceAfter: .zero)
+                player.replaceCurrentItem(with: timeline.playerItem())
+                await player.seek(to: mediaTime(time), toleranceBefore: .zero, toleranceAfter: .zero)
+                try Task.checkCancellation()
                 if playing { player.play() }
             } catch { if !Task.isCancelled { progress = error.localizedDescription } }
         }

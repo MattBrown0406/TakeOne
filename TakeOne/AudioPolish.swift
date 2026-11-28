@@ -13,10 +13,13 @@ enum DialogueProcessor {
             let db = Int((20 * log10(max(0.00001, rms))).rounded())
             counts[min(100, max(0, 100 + db))] += 1; total += 1
         }
-        func level(_ percentile: Double) -> Double {
-            let target = max(1, Int(ceil(Double(total) * percentile)))
+        func level(_ percentile: Double, above minimum: Double = 0) -> Double {
+            let first = max(0, min(100, Int(ceil(20 * log10(max(0.00001, minimum)))) + 100))
+            let eligible = counts[first...].reduce(0, +)
+            let target = max(1, Int(ceil(Double(eligible) * percentile)))
             var sum = 0
-            for (i, count) in counts.enumerated() {
+            for i in first..<counts.count {
+                let count = counts[i]
                 sum += count
                 if sum >= target { return pow(10, Double(i - 100) / 20) }
             }
@@ -57,7 +60,9 @@ enum DialogueProcessor {
             for i in 0..<3 { bands[i].add(sqrt(spectrum[i] / Double(samples.count))) }
         }
         guard histogram.total > 0 else { return nil }
-        let voice = histogram.level(0.8), floor = histogram.level(0.15)
+        let floor = histogram.level(0.15)
+        let speechThreshold = max(0.002, min(floor * 2.5, histogram.level(0.99) * 0.38))
+        let voice = histogram.level(0.7, above: speechThreshold)
         let gain = min(4, max(0.25, 0.126 / max(0.01, voice)))
         let noise = bands.map { min($0.level(0.15), 0.40 * $0.level(0.85), 0.025) }
         var spans = [SpeechSpan](), position = 0, voicedSamples = 0
@@ -82,7 +87,7 @@ enum DialogueProcessor {
                     let power = spectrum[i] / Double(samples.count)
                     suppression[i] = sqrt(max(0.04, 1 - noise[i] * noise[i] / max(1e-12, power)))
                 }
-                let voiced = rms > max(0.002, min(floor * 2.5, voice * 0.38))
+                let voiced = rms > speechThreshold
                 if !voiced { suppression *= 0.5 }
                 guard let buffer = AVAudioPCMBuffer(pcmFormat: output.processingFormat, frameCapacity: AVAudioFrameCount(samples.count)),
                       let destination = buffer.floatChannelData?[0] else { throw StudioError("Cannot allocate dialogue buffer.") }
@@ -121,6 +126,7 @@ enum DialogueProcessor {
             try Task.checkCancellation()
             var samples = [Float](repeating: 0, count: data.count / 4)
             _ = samples.withUnsafeMutableBytes { data.copyBytes(to: $0) }
+            guard samples.allSatisfy({ $0.isFinite }) else { throw StudioError("The recording contains invalid audio samples.") }
             try process(samples)
         }
     }
